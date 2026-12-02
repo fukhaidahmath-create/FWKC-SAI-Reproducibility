@@ -1,0 +1,1371 @@
+# FWKC V49 FINAL PRODUCTION -- full-grid, cumulative, paired comparison and publication tables
+# Base R >= 4.1; Windows PSOCK (4 workers by default). No inner bootstrap.
+# New simulation evidence, not a replay of all 13 historical estimators.
+# Same generators / seed streams / nuisance fitting as V48-grid-2.
+# Correction: RAW, MARGINAL (main eq 12), JOINT (Supplement eq S14).
+# Projected-centre intervals using the raw-score covariance are diagnostics only;
+# no claim of calibrated post-projection inference. Exact nonlinear image is different.
+# FINAL PRODUCTION ONLY: 1000 outer datasets/design; FULL and HIST by default.
+# Same raw cache schema as V49-grid-1, so completed V49 blocks remain reusable.
+# All stages share raw checkpoints. All weights are reused within each outer dataset.
+# Output: manuscript-ready HTML and TSV/CSV, compressed full-cell RDS, optional CSV.gz.
+local({
+main <- function(grid){
+ version <- 'V49-grid-1'; stage <- 'FULL'; B <- 1000L
+ stopifnot(grid %in% c('FULL','HIST'))
+ block <- 25L; cores <- 4L; seed0 <- if(grid=='HIST')20270101L else if(grid=='CORE')20280101L else 20261128L; eps <- .005; alpha <- .05
+ w <- (0:120)/120; mid <- 61L
+ modes <- c('oracle_both','oracle_e_wrong_m','oracle_m_wrong_e','fitted_both_correct_family','fitted_correct_m_wrong_e','fitted_wrong_m_correct_e','fitted_both_wrong','IPW_oracle_e')
+ mode_alias<-setNames(modes,modes)
+ if(grid=='HIST'){modes<-c('oracle_both','oracle_e_restricted_m','oracle_m_restricted_e','fitted_both_richer','fitted_richer_m_restricted_e','fitted_restricted_m_richer_e','fitted_both_restricted','IPW_oracle_e');names(mode_alias)<-modes}
+ targets <- c('K1','KA','DELTA','LOSS'); rad <- c('Wald','chi','t','Hotelling','Bonferroni_t'); corrections<-c('RAW','MARGINAL','JOINT')
+ plans <- data.frame(n=c(30L,50L,100L,200L,500L,1000L),G=c(10L,10L,10L,10L,25L,25L),plan='historical_size')
+ if(grid=='FULL') plans <- rbind(plans,data.frame(n=c(400L,1200L,1200L,1500L,1200L,1800L,2400L),G=c(10L,30L,10L,30L,1200L,1800L,2400L),plan=c('V47','V47','S6_cluster','S6_cluster','S6_independent','S6_independent','S6_independent')))
+ P <- if(grid=='FULL')sort(unique(c(.03,.05,.25,(1:9)/10)))else c(.05,(1:9)/10)
+ if(grid=='HIST'){
+   P<-(1:9)/10
+   mechanisms<-data.frame(DGM=c('BASE','IID','HIGH_CLUSTER','STRONG_PAIR','LOW_RETEST'),sd_site=c(.35,0,.80,.35,.35),sd_latent=c(.70,0,.70,1.20,.70),shift=c(0,0,0,0,-1.5))
+   design<-merge(merge(plans,mechanisms,by=NULL),data.frame(p=P),by=NULL);design$low<-design$DGM=='LOW_RETEST';design$mnar<-FALSE
+ }else{design <- merge(plans,expand.grid(p=P,low=c(FALSE,TRUE),mnar=c(FALSE,TRUE),KEEP.OUT.ATTRS=FALSE),by=NULL);design$DGM<-'V47';design$sd_site<-1;design$sd_latent<-0;design$shift<-NA_real_}
+ design <- design[order(design$n,design$G,design$p,design$DGM,design$low,design$mnar),];rownames(design)<-NULL;design$id<-seq_len(nrow(design));design$P<-design$p
+ stopifnot(all(design$n%%design$G==0),!anyDuplicated(design[c('n','G','p','DGM','low','mnar')]))
+ ensure <- function(p){p<-path.expand(p);if(!dir.exists(p))dir.create(p,recursive=TRUE,showWarnings=FALSE);if(!dir.exists(p))stop('Cannot create ',p);p<-normalizePath(p,winslash='/',mustWork=TRUE);f<-tempfile(tmpdir=p);if(!file.create(f))stop('Cannot write ',p);unlink(f);p}
+ base<-Sys.getenv('LOCALAPPDATA','');if(!nzchar(base)||!dir.exists(base))base<-path.expand('~')
+ root<-Sys.getenv('FWKC_OUT','');if(!nzchar(root))root<-file.path(base,'FWKC_V49_results')
+ root<-ensure(root);groot<-ensure(file.path(root,grid));cp<-ensure(file.path(groot,'checkpoints'));out<-ensure(file.path(groot,paste0('R',B)));summaries<-ensure(file.path(out,'design_summaries'));pub<-ensure(file.path(out,'PUBLICATION_TABLES'))
+ # An exclusive directory protects against two simultaneous sessions; remove it only after a crash and after checking no workers remain.
+ lock<-file.path(groot,'RUNNING_LOCK');if(!dir.create(lock,showWarnings=FALSE))stop('Run lock exists: ',lock,' . If no V49 session is running, remove this empty directory and retry.')
+ on.exit(unlink(lock,recursive=TRUE),add=TRUE)
+ # Remove stale completion marker before any work; recreate only after report export.
+ unlink(file.path(out,'COMPLETE.txt'))
+ atomic <- function(x,path){tmp<-tempfile(tmpdir=dirname(path));saveRDS(x,tmp,compress=TRUE);if(!file.rename(tmp,path)){unlink(tmp);stop('Cannot commit ',path)}}
+ cfg<-list(version=version,grid=grid,block=block,design=design,weights=w,eps=eps,seed=seed0,modes=modes,targets=targets,rad=rad,corrections=corrections)
+ cfgfile<-file.path(groot,'config.rds');if(file.exists(cfgfile)){if(!identical(readRDS(cfgfile),cfg))stop('Different checkpoint configuration. Choose a new FWKC_OUT.')}else atomic(cfg,cfgfile)
+ file.copy(cfgfile,file.path(out,'config.rds'),overwrite=TRUE);write.csv(design,file.path(out,'design.csv'),row.names=FALSE);capture.output(sessionInfo(),file=file.path(out,'sessionInfo.txt'))
+ # Optional import of V48 raw records from exactly matching configuration. Blank = auto-check default SMOKE_1.
+ import_dir<-Sys.getenv('FWKC_V48_IMPORT','');if(!nzchar(import_dir))import_dir<-file.path(base,'FWKC_V48_results',grid,'SMOKE_1')
+ import_cp<-'';import_note<-'No matching V48 import; new V49 raw cache.'
+ if(file.exists(file.path(import_dir,'config.rds'))){old<-readRDS(file.path(import_dir,'config.rds'));same<-identical(old$version,'V48-grid-2')&&identical(old$grid,grid)&&identical(old$design,design)&&identical(old$weights,w)&&identical(old$eps,eps)&&identical(old$seed,seed0)&&identical(old$modes,modes)&&identical(old$block,block)
+   if(same&&dir.exists(file.path(import_dir,'checkpoints'))){import_cp<-normalizePath(file.path(import_dir,'checkpoints'),winslash='/');import_note<-paste('Verified matching V48 configuration; raw checkpoints may be reused from',import_cp)}else import_note<-'V48 configuration differs: not imported.'
+ }
+ writeLines(import_note,file.path(out,'import_status.txt'))
+ cat('V49 output:',out,'\nDesigns:',nrow(design),' target outer datasets:',nrow(design)*B,'\n',import_note,'\n');flush.console()
+    first <- function(x,z,d) plogis(-2+3*d+.4*x+.3*z)
+    prob <- function(x,z,d) plogis(-.8+1.4*d+.7*x+.8*sin(2*x)+.4*z)
+    prop <- function(x,z,d,low) plogis(ifelse(low,-2,-.3)+.5*d-.5*x+.7*cos(2*x)+.3*z)
+    # Gauss-Hermite quadrature for independent standard-normal x and site z.
+    gh <- function(k){J<-matrix(0,k,k); J[cbind(1:(k-1),2:k)]<-sqrt(1:(k-1)); J<-J+t(J); e<-eigen(J,symmetric=TRUE); list(x=e$values,w=e$vectors[1,]^2)}
+    truth <- function(p,k=80L){g<-gh(k); x<-rep(g$x,each=k);z<-rep(g$x,k); wt<-as.vector(outer(g$w,g$w)); avg<-function(a) sum(wt*a); c(p,p*avg(first(x,z,1)),(1-p)*avg(first(x,z,0)),p*avg((1-first(x,z,1))*prob(x,z,1)),(1-p)*avg((1-first(x,z,0))*prob(x,z,0)))}
+    curve <- function(th,ww=w){
+      p<-th[1]; q<-c(th[2]+th[3],sum(th[2:5])); r<-c(th[2],th[2]+th[4]); A<-outer(ww,p*(1-q))+outer(1-ww,(1-p)*q); N<-r-p*q
+      good<-is.finite(A[,1]) & is.finite(A[,2]) & A[,1]>1e-10 & A[,2]>1e-10
+      y<-rep(NA_real_,length(ww)); y[good]<-N[2]/A[good,2]-N[1]/A[good,1]
+      list(y=y,A=A,q=q,r=r,N=N)
+    }
+    gradient <- function(th,ww=w){ # analytic quotient rule, no finite differences
+      p<-th[1]; Q<-rbind(c(0,1,1,0,0),c(0,1,1,1,1)); R<-rbind(c(0,1,0,0,0),c(0,1,0,1,0)); P<-c(1,0,0,0,0); a<-curve(th,ww)
+      gg<-lapply(1:2,function(j){dn<-R[j,]-a$q[j]*P-p*Q[j,]; da<-outer(ww-a$q[j],P)+outer(1-ww-p,Q[j,]); outer(1/a$A[,j],dn)-da*as.vector(a$N[j]/a$A[,j]^2)})
+      gg[[2]]-gg[[1]]
+    }
+    beta <- function(th){p<-th[1];a<-th[2];b<-th[3];u<-th[4];v<-th[5];c((1-p)*(b*u-a*v),a*v-b*u-p^2*(u+v)+p*u)}
+    betaJ <- function(th){p<-th[1];a<-th[2];b<-th[3];u<-th[4];v<-th[5];rbind(c(a*v-b*u,-(1-p)*v,(1-p)*u,(1-p)*b,-(1-p)*a),c(u-2*p*(u+v),v,-u,p-p^2-b,a-p^2))}
+    getroot <- function(th){b<-beta(th); if(!all(is.finite(b))||abs(b[2])<1e-12) return(NA_real_); c0<--b[1]/b[2]; if(c0<0||c0>1||!is.finite(curve(th,c0)$y)) return(NA_real_);c0}
+    feasible <- function(t) all(is.finite(t)) && all(c(t[2:5],t[1]-t[2]-t[4],1-t[1]-t[3]-t[5])>=-1e-10)
+    # S7-S8 from Supplement S2.1, conditional independence given latent U.
+    # True nuisance m integrates U conditional on T1=0 (U is not supplied to learners).
+    hist_a <- function(p,sd_site,k=60L){g<-gh(k);sd<-sqrt(.2^2+(.35*sd_site)^2);uniroot(function(a)sum(g$w*plogis(a+sd*g$x))-p,c(-30,30),tol=1e-12)$root}
+    hist_first <- function(x,z,U,d)plogis(qlogis(ifelse(d==1,.75,.14))+.4*x+.4*z+U)
+    hist_second <- function(x,z,U,d)plogis(qlogis(ifelse(d==1,.83,.12))+.3*x+.45*z+U)
+    hist_truth <- function(D,k=24L){g<-gh(k);i<-expand.grid(ix=seq_len(k),iz=seq_len(k),iu=seq_len(k),KEEP.OUT.ATTRS=FALSE);x<-g$x[i$ix];z<-D$sd_site*g$x[i$iz];U<-D$sd_latent*g$x[i$iu];wt<-g$w[i$ix]*g$w[i$iz]*g$w[i$iu];pr<-plogis(hist_a(D$p,D$sd_site)+.2*x+.35*z);f1<-hist_first(x,z,U,1);f0<-hist_first(x,z,U,0);s1<-hist_second(x,z,U,1);s0<-hist_second(x,z,U,0);c(sum(wt*pr),sum(wt*pr*f1),sum(wt*(1-pr)*f0),sum(wt*pr*(1-f1)*s1),sum(wt*(1-pr)*(1-f0)*s0))}
+    gh_latent<-gh(24L)
+    hist_m <- function(x,z,d,sd_latent){g<-gh_latent;f<-plogis(outer(qlogis(ifelse(d==1,.75,.14))+.4*x+.4*z,sd_latent*g$x,'+'));s<-plogis(outer(qlogis(ifelse(d==1,.83,.12))+.3*x+.45*z,sd_latent*g$x,'+'));drop(((1-f)*s)%*%g$w)/drop((1-f)%*%g$w)}
+    truth_key<-function(D)paste(D$DGM,format(D$p,digits=12,trim=TRUE),sep=':')
+    make <- function(D){
+      n<-D$n; stopifnot(n%%D$G==0); msite<-n%/%D$G; site<-rep(seq_len(D$G),each=msite); z<-rep(rnorm(D$G,sd=D$sd_site),each=msite); x<-rnorm(n)
+      if(D$DGM!='V47'){
+        d<-rbinom(n,1,plogis(alpha_map[[truth_key(D)]]+.2*x+.35*z));U<-rnorm(n,sd=D$sd_latent);t1<-rbinom(n,1,hist_first(x,z,U,d));t2<-rbinom(n,1,hist_second(x,z,U,d));m<-hist_m(x,z,d,D$sd_latent);e<-pmax(.05,pmin(.95,plogis(D$shift+.35*x)));R<-ifelse(t1==0,rbinom(n,1,e),0);return(data.frame(site,fold=site%%2,x,z,d,t1,m,e,R,y=ifelse(R==1,t2,NA_real_),t2_complete=t2))
+      };d<-rbinom(n,1,D$p)
+      t1<-rbinom(n,1,first(x,z,d)); m<-prob(x,z,d); e0<-prop(x,z,d,D$low);t2<-rbinom(n,1,m)
+      e1<-if(D$mnar) plogis(qlogis(e0)+1.2) else e0
+      e_true<-(1-m)*e0+m*e1 # actual marginal observation probability, even under MNAR
+      R<-ifelse(t1==0,rbinom(n,1,ifelse(t2==1,e1,e0)),0)
+      data.frame(site,fold=site%%2,x,z,d,t1,m,e=e_true,R,y=ifelse(R==1,t2,NA_real_),t2_complete=t2)
+    }
+    # Fit both nuisance families once per fold, then reuse across estimator variants.
+    # Tiny ridge penalty stabilizes separation; this is a fitted family, not an oracle.
+    features <- function(a,kind,correct){
+      if(grid=='HIST'){if(kind=='e')return(if(correct)cbind(1,a$x)else cbind(1,a$d));return(if(correct)cbind(1,a$d,a$x,a$z,a$x^2,a$z^2,a$d*a$x,a$d*a$z)else cbind(1,a$d))}
+      X<-cbind(1,a$d,a$x,a$z);if(correct) X<-cbind(X,if(kind=='m') sin(2*a$x) else cos(2*a$x));X
+    }
+    fitpred <- function(tr,te,response,kind,correct){
+      if(nrow(tr)==0L) return(rep(NA_real_,nrow(te)))
+      X<-features(tr,kind,correct); Z<-features(te,kind,correct);y<-tr[[response]]; fw<-if('bw' %in% names(tr))tr$bw else rep(1,length(y))
+      if(!nrow(X)||any(!is.finite(y))) return(rep(NA_real_,nrow(Z)))
+      b<-rep(0,ncol(X)); pen<-rep(.001,length(b)); old<-Inf
+      obj<-function(b){eta<-drop(X%*%b);sum(fw*(pmax(eta,0)+log1p(exp(-abs(eta)))-y*eta))+sum(pen*b*b)/2}
+      for(it in 1:60){
+        eta<-drop(X%*%b); mu<-plogis(eta); g<-drop(crossprod(X,fw*(mu-y)))+pen*b
+        if(max(abs(g))<1e-7) return(plogis(drop(Z%*%b)))
+        Hs<-crossprod(X,X*as.vector(fw*mu*(1-mu)))+diag(pen); step<-tryCatch(solve(Hs,g),error=function(e) rep(NA_real_,length(b)))
+        if(any(!is.finite(step))) break
+        old<-obj(b); fac<-1; repeat{nb<-b-fac*step;if(obj(nb)<=old+1e-10||fac<1e-7)break;fac<-fac/2}
+        if(max(abs(nb-b))<1e-7) return(plogis(drop(Z%*%nb))); b<-nb
+      }
+      if(max(abs(drop(crossprod(X,fw*(plogis(drop(X%*%b))-y)))+pen*b))<1e-5) return(plogis(drop(Z%*%b)))
+      rep(NA_real_,nrow(Z))
+    }
+    predict_all <- function(a,only_correct=FALSE){
+      n<-nrow(a); ans<-list(mc=rep(NA_real_,n),mw=rep(NA_real_,n),ec=rep(NA_real_,n),ew=rep(NA_real_,n));
+      for(f in 0:1){te<-which(a$fold==f & a$t1==0); if(!length(te))next; tr<-a[a$fold!=f & a$t1==0,,drop=FALSE]; obs<-tr[tr$R==1,,drop=FALSE]; tt<-a[te,,drop=FALSE];
+        ans$mc[te]<-fitpred(obs,tt,'y','m',TRUE); ans$ec[te]<-fitpred(tr,tt,'R','e',TRUE)
+        if(!only_correct){ans$mw[te]<-fitpred(obs,tt,'y','m',FALSE);ans$ew[te]<-fitpred(tr,tt,'R','e',FALSE)}
+      };ans
+    }
+    score <- function(a,pr,mode){
+      mode<-unname(mode_alias[mode]);stopifnot(length(mode)==1,!is.na(mode))
+      m<-switch(mode,oracle_both=a$m,oracle_e_wrong_m=pr$mw,oracle_m_wrong_e=a$m,fitted_both_correct_family=pr$mc,fitted_correct_m_wrong_e=pr$mc,fitted_wrong_m_correct_e=pr$mw,fitted_both_wrong=pr$mw,IPW_oracle_e=rep(0,nrow(a)))
+      e<-switch(mode,oracle_both=a$e,oracle_e_wrong_m=a$e,oracle_m_wrong_e=pr$ew,fitted_both_correct_family=pr$ec,fitted_correct_m_wrong_e=pr$ew,fitted_wrong_m_correct_e=pr$ec,fitted_both_wrong=pr$ew,IPW_oracle_e=a$e)
+      el<-which(a$t1==0); obs<-which(a$R==1); estimated<-mode %in% c('oracle_m_wrong_e','fitted_both_correct_family','fitted_correct_m_wrong_e','fitted_wrong_m_correct_e','fitted_both_wrong')
+      if(any(!is.finite(m[el]))||any(!is.finite(e[el]))||(!estimated && any(e[el]<=0))) stop('nuisance prediction unavailable')
+      clip<-if(estimated && length(el)) mean(e[el]<eps|e[el]>1-eps) else 0
+      if(estimated)e[el]<-pmax(eps,pmin(1-eps,e[el])) # oracle propensities are never clipped
+      U<-numeric(nrow(a)); U[el]<-m[el];U[obs]<-m[obs]+(a$y[obs]-m[obs])/e[obs]
+      S<-rowsum(cbind(a$d,a$d*a$t1,(1-a$d)*a$t1,a$d*U,(1-a$d)*U),a$site,reorder=TRUE)/(nrow(a)/length(unique(a$site)))
+      list(S=S,clip=clip,m_rmse=if(length(el))sqrt(mean((m[el]-a$m[el])^2))else NA_real_,e_rmse=if(length(el))sqrt(mean((e[el]-a$e[el])^2))else NA_real_)
+    }
+
+    # Reference truths are recomputed separately for V47 and S7 generators.
+    # Under MNAR the fitted-family labels do not imply correct observed-data models.
+    td<-design[!duplicated(design[c('DGM','p')]),,drop=FALSE];keys_truth<-vapply(seq_len(nrow(td)),function(i)truth_key(td[i,]),'')
+    truth_map<-setNames(vector('list',nrow(td)),keys_truth);alpha_map<-setNames(vector('list',nrow(td)),keys_truth);truth_checks<-vector('list',nrow(td))
+    for(i in seq_len(nrow(td))){D<-td[i,];if(grid=='HIST'){th<-hist_truth(D,32L);th2<-hist_truth(D,40L);alpha_map[[i]]<-hist_a(D$p,D$sd_site)}else{th<-truth(D$p);th2<-truth(D$p,100L);alpha_map[i]<-list(NA_real_)};tol<-max(abs(th-th2));stopifnot(tol<1e-6,feasible(th));J<-sapply(1:5,function(j){h<-rep(0,5);h[j]<-1e-6;(curve(th+h)$y-curve(th-h)$y)/2e-6});stopifnot(max(abs(J-gradient(th)))<1e-5);truth_map[[i]]<-th2;truth_checks[[i]]<-data.frame(DGM=D$DGM,P=D$p,quadrature_max_difference=tol,alpha=alpha_map[[i]])}
+    write.csv(do.call(rbind,truth_checks),file.path(out,'truth_checks.csv'),row.names=FALSE)
+    # All three targets, exact analytic quotient gradients, 121 weight values.
+    eval_all <- function(th,V=NULL){
+      p<-th[1]; Q<-rbind(c(0,1,1,0,0),c(0,1,1,1,1)); R<-rbind(c(0,1,0,0,0),c(0,1,0,1,0)); P0<-c(1,0,0,0,0)
+      a<-curve(th); y<-matrix(NA_real_,length(w),3);J<-vector('list',3)
+      for(j in 1:2){ok<-is.finite(a$A[,j])&a$A[,j]>1e-10;y[ok,j]<-a$N[j]/a$A[ok,j];dn<-R[j,]-a$q[j]*P0-p*Q[j,];da<-outer(w-a$q[j],P0)+outer(1-w-p,Q[j,]);J[[j]]<-outer(1/a$A[,j],dn)-da*as.vector(a$N[j]/a$A[,j]^2)}
+      y[,3]<-y[,2]-y[,1];J[[3]]<-J[[2]]-J[[1]];s<-matrix(NA_real_,length(w),3)
+      if(!is.null(V))for(j in 1:3){v<-rowSums((J[[j]]%*%V)*J[[j]]);v[!is.finite(v)|v< -1e-12]<-NA_real_;s[,j]<-sqrt(pmax(0,v))}
+      list(y=y,se=s,A=a$A)
+    }
+    # Save sufficient information for exact re-evaluation at any C without new fits.
+    # No giant 121-row data frame per replication. Each record is one estimator/rep.
+    one <- function(D,b){
+      RNGkind('Mersenne-Twister','Inversion','Rejection');set.seed(seed0+D$id*10000L+b)
+      a<-make(D);pr<-predict_all(a);out<-vector('list',length(modes));
+      cr<-function(i){if(sum(i)<2L||length(unique(a$t1[i]))<2L||length(unique(a$t2_complete[i]))<2L)NA_real_ else cor(a$t1[i],a$t2_complete[i])};r_all<-cr(rep(TRUE,nrow(a)));r_d1<-cr(a$d==1);r_d0<-cr(a$d==0)
+      for(i in seq_along(modes)){
+        mode<-modes[i];err<-'';sc<-tryCatch(score(a,pr,mode),error=function(e){err<<-conditionMessage(e);NULL})
+        th<-rep(NA_real_,5);V<-matrix(NA_real_,5,5);cl<-mr<-er<-NA_real_
+        if(!is.null(sc)){th<-colMeans(sc$S);V<-cov(sc$S)/D$G;cl<-sc$clip;mr<-sc$m_rmse;er<-sc$e_rmse}
+        out[[i]]<-list(rep=b,mode=mode,theta=th,V=V,clip=cl,m_rmse=mr,e_rmse=er,feasible=feasible(th),eligible=sum(a$t1==0),observed=sum(a$R),eligible_D1=sum(a$t1==0&a$d==1),observed_D1=sum(a$R==1&a$d==1),observed_D0=sum(a$R==1&a$d==0),binary_cor=r_all,binary_cor_D1=r_d1,binary_cor_D0=r_d0,realized_p=mean(a$d),message=err)
+      };out
+    }
+    # ----- V49 additions: exact simplex correction and vectorized evaluation -----
+    div<-function(a,b){x<-a/b;x[!is.finite(x)]<-NA_real_;x}
+    smn<-function(x){x<-x[is.finite(x)];if(length(x))mean(x)else NA_real_}
+    smed<-function(x){x<-x[is.finite(x)];if(length(x))median(x)else NA_real_}
+    smax<-function(x){x<-x[is.finite(x)];if(length(x))max(x)else NA_real_}
+    smin<-function(x){x<-x[is.finite(x)];if(length(x))min(x)else NA_real_}
+    row_feasible<-function(T){p<-T[,1];v<-rowSums(!is.finite(T))==0 & rowSums(cbind(T[,2:5,drop=FALSE],p-T[,2]-T[,4],1-p-T[,3]-T[,5]) < -1e-10,na.rm=TRUE)==0;v[is.na(v)]<-FALSE;v}
+    # Euclidean projection onto {x>=0, sum(x)=total}, for 3 coordinates per row.
+    simplex3<-function(X,total){
+      hi<-pmax(X[,1],X[,2],X[,3]);lo<-pmin(X[,1],X[,2],X[,3]);md<-rowSums(X)-hi-lo
+      tau1<-hi-total;tau2<-(hi+md-total)/2;tau3<-(rowSums(X)-total)/3
+      tau<-ifelse(tau1>=md,tau1,ifelse(tau2>=lo,tau2,tau3));Z<-pmax(X-tau,0)
+      Z[total==0 & is.finite(total),]<-0;Z
+    }
+    correct_theta<-function(T,kind){
+      if(kind=='RAW')return(T)
+      Z<-T;ok<-rowSums(!is.finite(T))==0 & T[,1]>=0 & T[,1]<=1;ok[is.na(ok)]<-FALSE
+      if(!any(ok))return(Z);X<-T[ok,,drop=FALSE];p<-X[,1];a<-X[,2];b<-X[,3];u<-X[,4];v<-X[,5]
+      if(kind=='MARGINAL'){
+        r0<-pmin(p,pmax(0,a));f0<-pmin(1-p,pmax(0,b));r1<-pmin(p,pmax(0,a+u));f1<-pmin(1-p,pmax(0,b+v));Z[ok,]<-cbind(p,r0,f0,r1-r0,f1-f0)
+      }else{
+        A<-simplex3(cbind(a,u,p-a-u),p);F<-simplex3(cbind(b,v,1-p-b-v),1-p);Z[ok,]<-cbind(p,A[,1],F[,1],A[,2],F[,2]);
+        stopifnot(all(row_feasible(Z[ok,,drop=FALSE])))
+      };Z
+    }
+    # Unit tests: feasibility, identity, idempotence and exact projection on a known face.
+    tst<-rbind(c(.4,.2,.1,.1,.1),c(.4,.5,.2,-.1,.6),c(0,0,.2,0,.3),c(1,.4,0,.2,0),c(.4,.5,.2,.3,-.1))
+    tz<-correct_theta(tst,'JOINT');stopifnot(all(row_feasible(tz)),max(abs(tz[1,]-tst[1,]))<1e-12,max(abs(correct_theta(tz,'JOINT')-tz))<1e-12,max(abs(simplex3(matrix(c(.5,.3,-.4),1),.4)-matrix(c(.3,.1,0),1)))<1e-12)
+    # Covariance is raw-score covariance for every centre. Corrected-centre bands are
+    # deliberately labelled exploratory (not a post-projection influence-function theorem).
+    qvar<-function(g,V){ans<-g[[1]]*0;for(i in 1:5)for(j in i:5)ans<-ans+(if(i==j)1 else 2)*g[[i]]*g[[j]]*V[,i+5L*(j-1L)];ans[!is.finite(ans)|ans< -1e-12]<-NA_real_;sqrt(pmax(ans,0))}
+    batch_eval<-function(T,V){
+      n<-nrow(T);p<-T[,1];C<-matrix(rep(w,each=n),n);Pmat<-matrix(p,n,length(w));
+      Y<-J<-A<-vector('list',2)
+      for(j in 1:2){q<-T[,2]+T[,3]+if(j==2)T[,4]+T[,5]else 0;r<-T[,2]+if(j==2)T[,4]else 0
+        AA<-Pmat*C+q*(1-C)-p*q;N<-r-p*q;ok<-is.finite(AA)&AA>1e-10;AA[!ok]<-NA_real_;A[[j]]<-AA
+        Y[[j]]<-N/AA;gp<-(-q)/AA-N*(C-q)/AA^2;gq<-(-p)/AA-N*(1-C-Pmat)/AA^2;gr<-1/AA;zz<-matrix(0,n,length(w));
+        J[[j]]<-list(gp,gq+gr,gq,if(j==2)gq+gr else zz,if(j==2)gq else zz)
+      }
+      dl<-T[,5]-outer(T[,4]+T[,5],w);dl[!is.finite(dl)]<-NA_real_
+      S<-list(qvar(J[[1]],V),qvar(J[[2]],V),qvar(Map('-',J[[2]],J[[1]]),V))
+      vl<-V[,4+5L*3L]*C^2+V[,5+5L*4L]*(1-C)^2-2*V[,4+5L*4L]*C*(1-C);vl[!is.finite(vl)|vl< -1e-12]<-NA_real_
+      S[[4]]<-sqrt(pmax(vl,0));list(y=list(Y[[1]],Y[[2]],Y[[2]]-Y[[1]],dl),se=S,A=A)
+    }
+    truth_all<-function(th){v<-eval_all(th)$y;cbind(v,th[5]-w*sum(th[4:5]))}
+    # Numerical cross-check vectorized gradients and covariance against V48 scalar code.
+    for(i in seq_along(truth_map)){th<-truth_map[[i]];V<-diag(5)*.001;bb<-batch_eval(matrix(th,1),matrix(as.vector(V),1));ref<-eval_all(th,V);stopifnot(max(abs(do.call(cbind,lapply(bb$y[1:3],as.vector))-ref$y))<1e-9,max(abs(do.call(cbind,lapply(bb$se[1:3],as.vector))-ref$se))<1e-8)}
+    mat_stat<-function(X,ok){X[!ok]<-0;n<-colSums(ok);s<-colSums(X);ss<-colSums(X^2);mu<-div(s,n);sd<-sqrt(pmax(div(ss-div(s^2,n),n-1),0));list(n=n,sum=s,ss=ss,mean=mu,sd=sd,mcse=div(sd,sqrt(n)))}
+    row_quad<-function(g,V){ans<-rep(0,nrow(g));for(i in 1:5)for(j in i:5)ans<-ans+(if(i==j)1 else 2)*g[,i]*g[,j]*V[,i+5L*(j-1L)];ans}
+    root_summary<-function(T,V,true,which){
+      p<-T[,1];a<-T[,2];b<-T[,3];u<-T[,4];v<-T[,5];n<-nrow(T)
+      if(which=='agreement'){
+        bt0<-(1-p)*(b*u-a*v);bt1<-a*v-b*u-p^2*(u+v)+p*u;rt<-getroot(true)
+        G0<-cbind(a*v-b*u,-(1-p)*v,(1-p)*u,(1-p)*b,-(1-p)*a);G1<-cbind(u-2*p*(u+v),v,-u,p-p^2-b,a-p^2)
+      }else{bt0<-v;bt1<- -u-v;rt<-div(true[5],sum(true[4:5]));G0<-matrix(rep(c(0,0,0,0,1),each=n),n);G1<-matrix(rep(c(0,0,0,-1,-1),each=n),n)}
+      r<-div(-bt0,bt1);r[!is.finite(r)|r<0|r>1|abs(bt1)<1e-12]<-NA_real_
+      if(which=='agreement'){q0<-a+b;q1<-a+b+u+v;aa0<-r*p+(1-r)*q0-p*q0;aa1<-r*p+(1-r)*q1-p*q1;r[!is.finite(aa0)|!is.finite(aa1)|aa0<=1e-10|aa1<=1e-10]<-NA_real_}
+      issue<-cover<-rep(FALSE,n);defined<-length(rt)==1&&is.finite(rt)&&rt>=0&&rt<=1
+      if(defined){vv<-row_quad(G0+rt*G1,V);val<-bt0+rt*bt1;issue<-is.finite(vv)&vv>0&is.finite(val)
+        if(which=='agreement'){q0<-a+b;q1<-a+b+u+v;aa0<-rt*p+(1-rt)*q0-p*q0;aa1<-rt*p+(1-rt)*q1-p*q1;issue<-issue&is.finite(aa0)&is.finite(aa1)&aa0>1e-10&aa1>1e-10}
+        cover<-issue&is.finite(val)&val^2<=qchisq(.95,2)*vv;cover[is.na(cover)]<-FALSE
+      }
+      er<-if(defined)r-rt else rep(NA_real_,n);data.frame(root=which,true_root=rt,attempts=n,root_estimated=sum(is.finite(r)),root_bias=smn(er),root_rmse=sqrt(smn(er^2)),truth_point_evaluable=sum(issue),truth_point_cover=sum(cover),root_joint=if(defined)mean(cover)else NA_real_,root_conditional=if(defined)div(sum(cover),sum(issue))else NA_real_)
+    }
+    # Summaries are vectorized across all outer datasets and 121 weights, method by method.
+    # Every attempt remains in the denominator; point validity does not require covariance.
+    analyze_variant<-function(T,V,true,D,method,correction){
+      n<-nrow(T);q<-c(qnorm(.975),sqrt(qchisq(.95,5)),sqrt(qchisq(.95,5))*qt(.975,D$G-1)/qnorm(.975),sqrt(5*(D$G-1)/(D$G-5)*qf(.95,5,D$G-5)),qt(1-.05/(2*length(w)),D$G-1));Y<-batch_eval(T,V);Y0<-truth_all(true);f<-row_feasible(T)
+      point<-sim<-vector('list',4);pair<-vector('list',4)
+      for(t in 1:4){
+        e<-sweep(Y$y[[t]],2,Y0[,t],'-');ok<-is.finite(e);se<-Y$se[[t]];is<-ok&is.finite(se)&se>0;se[!is]<-0
+        st<-mat_stat(e,ok);sq<-e^2;st2<-mat_stat(sq,ok);se_sum<-colSums(se);ns<-colSums(is);nv<-st$n;rmse<-sqrt(st2$mean);risk05<-ifelse(ok,sq,.05);risk10<-ifelse(ok,sq,.10)
+        validA<-if(t==1)Y$A[[1]] else if(t==2)Y$A[[2]] else if(t==3)pmin(Y$A[[1]],Y$A[[2]])else matrix(NA_real_,n,length(w));small<-is.finite(validA)&validA<.001
+        d<-data.frame(method=method,correction=correction,estimand=targets[t],C=w,truth=Y0[,t],attempts=n,valid=nv,failure=1-nv/n,valid_and_feasible=colSums(ok&f),valid_and_feasible_rate=colSums(ok&f)/n,small_A_count=colSums(small),bias=st$mean,rmse=rmse,empirical_sd=st$sd,mcse_bias=st$mcse,mcse_rmse=div(st2$mcse,2*rmse),mean_se=div(se_sum,ns),se_to_sd=div(div(se_sum,ns),st$sd),risk_lambda_005=colMeans(risk05),risk_lambda_010=colMeans(risk10))
+        simrows<-vector('list',length(rad));cs<-ss<-vector('list',length(rad));iss<-rowSums(is)==length(w)
+        for(k in seq_along(rad)){hw<-q[k]*se;covr<-is&abs(e)<=hw;covr[is.na(covr)]<-FALSE;cnt<-colSums(covr);pn<-cnt/n;cond<-div(cnt,ns);prefix<-paste0(rad[k],'_');d[[paste0(prefix,'issued')]]<-ns;d[[paste0(prefix,'covered')]]<-cnt;d[[paste0(prefix,'issuance')]]<-ns/n;d[[paste0(prefix,'joint')]]<-pn;d[[paste0(prefix,'conditional')]]<-cond;d[[paste0(prefix,'halfwidth')]]<-div(colSums(hw),ns);d[[paste0(prefix,'mcse_joint')]]<-sqrt(pn*(1-pn)/n);d[[paste0(prefix,'mcse_cond')]]<-sqrt(div(cond*(1-cond),ns))
+          # Diagnostic cap, not a confidence validity rule; predeclared in documentation.
+          useful<-is & hw<=(if(t==4).05 else 1);d[[paste0(prefix,'useful_issuance')]]<-colSums(useful)/n;d[[paste0(prefix,'useful_joint')]]<-colSums(useful&covr)/n
+          sj<-iss&rowSums(covr)==length(w);hh<-rowMeans(hw);hh[!iss]<-NA_real_;mx<-if(any(iss))max(hw[iss,,drop=FALSE])else NA_real_;pp<-mean(sj);cc<-div(sum(sj),sum(iss));nc<-sum(sj);ci<-c(if(nc==0)0 else qbeta(.025,nc,n-nc+1),if(nc==n)1 else qbeta(.975,nc+1,n-nc))
+          simrows[[k]]<-data.frame(method=method,correction=correction,estimand=targets[t],band=rad[k],attempts=n,issued=sum(iss),covered=sum(sj),issuance=mean(iss),joint=pp,conditional=cc,mcse_joint=sqrt(pp*(1-pp)/n),mcse_cond=sqrt(div(cc*(1-cc),sum(iss))),mc_lower=ci[1],mc_upper=ci[2],mean_halfwidth=smn(hh),median_halfwidth=smed(hh),max_halfwidth=smax(mx),useful_issuance=mean(iss&rowSums(useful)==length(w)),useful_joint=mean(sj&rowSums(useful)==length(w)))
+          cs[[k]]<-covr;ss[[k]]<-sj
+        }
+        point[[t]]<-d;sim[[t]]<-do.call(rbind,simrows);pair[[t]]<-list(e=e,ok=ok,issue=is,cov=cs,sim=ss,sim_issue=iss,risk05=risk05,risk10=risk10)
+      }
+      list(point=do.call(rbind,point),sim=do.call(rbind,sim),pair=pair,feasible=f)
+    }
+    paired_variant<-function(A,R,method,correction,refmethod,refcorrection){
+      ans<-sims<-vector('list',4)
+      for(t in 1:4){a<-A$pair[[t]];r<-R$pair[[t]];n<-nrow(a$e);common<-a$ok&r$ok;st<-mat_stat(a$e^2-r$e^2,common);risk<-mat_stat(a$risk05-r$risk05,matrix(TRUE,n,length(w)));risk10<-mat_stat(a$risk10-r$risk10,matrix(TRUE,n,length(w)))
+        d<-data.frame(method=method,correction=correction,reference_method=refmethod,reference_correction=refcorrection,estimand=targets[t],C=w,attempts=n,common_valid=st$n,mse_difference=st$mean,mse_difference_mcse=st$mcse,risk005_difference=risk$mean,risk005_mcse=risk$mcse,risk010_difference=risk10$mean,risk010_mcse=risk10$mcse,issuance_difference=colMeans(a$issue-r$issue))
+        sr<-vector('list',length(rad));for(k in seq_along(rad)){dd<-a$cov[[k]]-r$cov[[k]];v<-mat_stat(dd,matrix(TRUE,n,length(w)));d[[paste0(rad[k],'_joint_difference')]]<-v$mean;d[[paste0(rad[k],'_paired_mcse')]]<-v$mcse;z<-as.numeric(a$sim[[k]])-as.numeric(r$sim[[k]]);sr[[k]]<-data.frame(method=method,correction=correction,reference_method=refmethod,reference_correction=refcorrection,estimand=targets[t],band=rad[k],attempts=n,coverage_difference=mean(z),mcse=if(n>1)sd(z)/sqrt(n)else NA_real_,issuance_difference=mean(a$sim_issue-r$sim_issue))};ans[[t]]<-d;sims[[t]]<-do.call(rbind,sr)
+      };list(point=do.call(rbind,ans),sim=do.call(rbind,sims))
+    }
+    summarize_design<-function(D,records){
+      true<-truth_map[[truth_key(D)]];n<-length(records);stopifnot(n==B)
+      pp<-ss<-dd<-roots<-pw<-ps<-list();ipw<-NULL
+      # IPW first, to compare other raw estimators on the same draws; no independent MSE subtraction.
+      for(m in c('IPW_oracle_e',setdiff(modes,'IPW_oracle_e'))){
+        j<-match(m,modes);r<-lapply(records,`[[`,j);stopifnot(all(vapply(r,function(x)identical(x$mode,m),TRUE)))
+        T<-do.call(rbind,lapply(r,`[[`,'theta'));V<-do.call(rbind,lapply(r,function(x)as.vector(x$V)));rank<-vapply(r,function(x)if(all(is.finite(x$V)))qr(x$V)$rank else NA_integer_,1L)
+        num<-function(k)vapply(r,function(x)as.numeric(x[[k]]),0.0);nuis<-data.frame(mean_clip=smn(num('clip')),mean_m_rmse=smn(num('m_rmse')),mean_e_rmse=smn(num('e_rmse')),mean_eligible=smn(num('eligible')),mean_observed=smn(num('observed')),mean_observed_D1=smn(num('observed_D1')),mean_observed_D0=smn(num('observed_D0')),no_observed_D1=mean(num('observed_D1')==0),no_observed_D0=mean(num('observed_D0')==0),mean_realized_p=smn(num('realized_p')),mean_binary_cor=smn(num('binary_cor')),mean_binary_cor_D1=smn(num('binary_cor_D1')),mean_binary_cor_D0=smn(num('binary_cor_D0')))
+        raw<-marg<-NULL
+        for(k in corrections){
+          Z<-correct_theta(T,k);z<-analyze_variant(Z,V,true,D,m,k);pp[[length(pp)+1L]]<-z$point;ss[[length(ss)+1L]]<-z$sim
+          finite<-rowSums(!is.finite(Z))==0;feas<-row_feasible(Z);changed<-rowSums(abs(Z-T),na.rm=FALSE)>1e-10;changed[is.na(changed)]<-FALSE
+          q0<-Z[,2]+Z[,3];q1<-q0+Z[,4]+Z[,5];p<-Z[,1];ma<-pmin(p*(1-q0),(1-p)*q0,p*(1-q1),(1-p)*q1);e<-sweep(Z,2,true,'-')
+          di<-data.frame(method=m,correction=k,attempts=n,finite_theta=sum(finite),feasible_count=sum(feas),feasible_rate=mean(feas),feasible_given_finite=div(sum(feas),sum(finite)),changed_count=sum(changed),changed_rate=mean(changed),rank_deficient_or_missing=mean(is.na(rank)|rank<5),min_A=smin(ma),mean_min_A=smn(ma),nonpositive_A_rate=mean(is.finite(ma)&ma<=1e-10),small_A_rate=mean(is.finite(ma)&ma>1e-10&ma<.001))
+          for(l in 1:5){nm<-c('p','a','b','u','v')[l];er<-e[,l];di[[paste0(nm,'_valid')]]<-sum(is.finite(er));di[[paste0(nm,'_bias')]]<-smn(er);di[[paste0(nm,'_rmse')]]<-sqrt(smn(er^2));di[[paste0(nm,'_mcse_bias')]]<-if(sum(is.finite(er))>1)sd(er[is.finite(er)])/sqrt(sum(is.finite(er)))else NA_real_}
+          dd[[length(dd)+1L]]<-cbind(di,nuis)
+          for(typ in c('agreement','loss'))roots[[length(roots)+1L]]<-cbind(data.frame(method=m,correction=k),root_summary(Z,V,true,typ))
+          if(k=='RAW'){raw<-z;if(m=='IPW_oracle_e')ipw<-z else {pa<-paired_variant(z,ipw,m,k,'IPW_oracle_e','RAW');pw[[length(pw)+1L]]<-pa$point;ps[[length(ps)+1L]]<-pa$sim}}
+          if(k=='MARGINAL'){marg<-z;pa<-paired_variant(z,raw,m,k,m,'RAW');pw[[length(pw)+1L]]<-pa$point;ps[[length(ps)+1L]]<-pa$sim}
+          if(k=='JOINT'){for(ref in c('RAW','MARGINAL')){pa<-paired_variant(z,if(ref=='RAW')raw else marg,m,k,m,ref);pw[[length(pw)+1L]]<-pa$point;ps[[length(ps)+1L]]<-pa$sim}}
+        }
+      }
+      add<-function(x){x$id<-D$id;x$P<-D$p;x$n<-D$n;x$G<-D$G;x$DGM<-D$DGM;x$selection<-if(D$mnar)'MNAR'else'MAR';x$support<-if(D$low)'Low'else'Standard';x}
+      # Complete data in per-design RDS; no replicate-by-weight files.
+      ans<-list(weight=add(do.call(rbind,pp)),simultaneous=add(do.call(rbind,ss)),diagnostics=add(do.call(rbind,dd)),roots=add(do.call(rbind,roots)),paired_weight=add(do.call(rbind,pw)),paired_sim=add(do.call(rbind,ps)))
+      stopifnot(nrow(ans$weight)==length(w)*length(targets)*length(modes)*length(corrections),all(ans$weight$attempts==B),!anyDuplicated(ans$weight[c('method','correction','estimand','C')]),nrow(ans$paired_weight)==(length(modes)*3+length(modes)-1)*length(w)*length(targets),!anyDuplicated(ans$paired_weight[c('method','correction','reference_method','reference_correction','estimand','C')]))
+      ans
+    }
+    # Block checkpoints are immutable. A partial block is extended, not discarded.
+    # Select the longest valid block already present; earlier outer attempts keep their seeds.
+    best_block<-function(dd,lo){p<-list.files(dd,pattern=sprintf('^b%04d_[0-9]+[.]rds$',lo),full.names=TRUE);if(!length(p))return('');h<-as.integer(sub('.*_([0-9]+)[.]rds$','\\1',basename(p)));p[which.max(h)]}
+    valid_records<-function(r,lo,hi){length(r)==hi-lo+1L && all(vapply(seq_along(r),function(i){x<-r[[i]];length(x)==length(modes)&&all(vapply(seq_along(x),function(j){z<-x[[j]];identical(z$mode,modes[j])&&z$rep==lo+i-1L&&length(z$theta)==5L&&identical(dim(z$V),c(5L,5L))},TRUE))},TRUE))}
+    run_design<-function(id){
+      D<-design[match(id,design$id),,drop=FALSE];dd<-file.path(cp,sprintf('d%04d',id));if(!dir.exists(dd))dir.create(dd,recursive=TRUE);if(!dir.exists(dd))stop('Cannot create checkpoint')
+      final<-file.path(summaries,sprintf('d%04d.rds',id));if(file.exists(final))return(id)
+      starts<-seq.int(1L,B,by=block);records<-vector('list',B);imported<-0L
+      for(lo in starts){hi<-min(B,lo+block-1L);p<-best_block(dd,lo);r<-list();origin<-character();oldhi<-lo-1L
+        if(nzchar(p)){x<-readRDS(p);stopifnot(identical(x$version,version),x$id==id,x$lo==lo,x$hi>=lo,x$hi<=lo+block-1L,valid_records(x$records,x$lo,x$hi),length(x$origin)==length(x$records));r<-x$records;origin<-x$origin;oldhi<-x$hi}
+        if(!length(r)&&nzchar(import_cp)){op<-file.path(import_cp,sprintf('d%04d',id),sprintf('b%04d.rds',lo));if(file.exists(op)){x<-readRDS(op);stopifnot(identical(x$version,'V48-grid-2'),x$id==id,x$lo==lo,x$hi<=lo+block-1L,valid_records(x$records,x$lo,x$hi));r<-x$records;origin<-rep('V48',length(r));oldhi<-x$hi}}
+        if(oldhi<hi){new<-lapply(seq.int(oldhi+1L,hi),function(b)one(D,b));r<-c(r,new);origin<-c(origin,rep('V49',length(new)));oldhi<-hi}
+        stopifnot(valid_records(r,lo,oldhi));dest<-file.path(dd,sprintf('b%04d_%04d.rds',lo,oldhi));if(!file.exists(dest))atomic(list(version=version,id=id,lo=lo,hi=oldhi,records=r,origin=origin),dest)
+        imported<-imported+sum(origin[seq_len(hi-lo+1L)]=='V48');records[lo:hi]<-r[seq_len(hi-lo+1L)]
+        cat(format(Sys.time()),'design',id,'saved through',hi,'target',B,'\n',file=file.path(dd,'progress.log'),append=TRUE)
+      }
+      z<-summarize_design(D,records);z$meta<-list(version=version,id=id,B=B,imported=imported);atomic(z,final);id
+    }
+    write.csv(do.call(rbind,lapply(seq_len(nrow(td)),function(i){D<-td[i,];th<-truth_map[[truth_key(D)]];v<-truth_all(th);data.frame(DGM=D$DGM,P=D$p,C=w,K1=v[,1],KA=v[,2],DELTA=v[,3],LOSS=v[,4],p=th[1],a=th[2],b=th[3],u=th[4],v=th[5],agreement_root=getroot(th),loss_root=th[5]/sum(th[4:5]))})),file.path(out,'truth_grid.csv'),row.names=FALSE)
+    Sys.setenv(OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1',VECLIB_MAXIMUM_THREADS='1')
+    final_paths<-file.path(summaries,sprintf('d%04d.rds',design$id));todo<-design$id[!file.exists(final_paths)]
+    if(length(todo)){
+      cl<-parallel::makeCluster(cores,type='PSOCK');on.exit(try(parallel::stopCluster(cl),silent=TRUE),add=TRUE)
+      export<-c('version','grid','mode_alias','B','block','seed0','eps','w','modes','targets','rad','corrections','design','cp','summaries','import_cp','truth_map','alpha_map','truth_key','gh','gh_latent','hist_first','hist_second','hist_m','atomic','first','prob','prop','curve','beta','getroot','feasible','make','features','fitpred','predict_all','score','eval_all','one','div','smn','smed','smax','smin','row_feasible','simplex3','correct_theta','qvar','batch_eval','truth_all','mat_stat','row_quad','root_summary','analyze_variant','paired_variant','summarize_design','best_block','valid_records','run_design')
+      env<-new.env(parent=emptyenv());for(nm in export){v<-get(nm,envir=environment());if(is.function(v))environment(v)<-.GlobalEnv;assign(nm,v,env)};parallel::clusterExport(cl,export,envir=env)
+      st<-proc.time()[3];fun<-function(id)get('run_design',envir=.GlobalEnv)(id);environment(fun)<-.GlobalEnv
+      for(i in seq.int(1,length(todo),by=cores)){ix<-todo[i:min(length(todo),i+cores-1L)];parallel::parLapplyLB(cl,as.list(ix),fun);done<-sum(file.exists(final_paths));msg<-sprintf('%d/%d designs complete (%.1f%%); elapsed %.1f s',done,nrow(design),100*done/nrow(design),proc.time()[3]-st);cat(msg,'\n');flush.console();cat(format(Sys.time()),msg,'\n',file=file.path(out,'progress.log'),append=TRUE)}
+      parallel::stopCluster(cl);cl<-NULL
+    }
+    stopifnot(all(file.exists(final_paths)))
+    # ----- Publication layer: compact tables, exact counts and optional lossless export -----
+    # Descriptive pooling across heterogeneous designs; never interpret as common-model coverage.
+    # Full design-specific uncertainty and all weights remain in compressed RDS files.
+    wavg<-function(x,w){ok<-is.finite(x)&is.finite(w)&w>0;if(any(ok))sum(x[ok]*w[ok])/sum(w[ok])else NA_real_}
+    group_by<-function(x,cols,fn){if(!nrow(x))return(data.frame());g<-do.call(interaction,c(unname(x[cols]),list(drop=TRUE,lex.order=TRUE,sep='|')));z<-lapply(split(seq_len(nrow(x)),g),function(i)cbind(x[i[1],cols,drop=FALSE],fn(x[i,,drop=FALSE])));out<-do.call(rbind,z);rownames(out)<-NULL;out}
+    point_pool<-function(x){n<-sum(x$attempts);v<-sum(x$valid);ni<-sum(x$t_issued);nc<-sum(x$t_covered);data.frame(Designs=length(unique(x$id)),Attempts=n,Valid=v,Failure=1-v/n,Feasible_valid=sum(x$valid_and_feasible)/n,Bias=wavg(x$bias,x$valid),RMSE=sqrt(wavg(x$rmse^2,x$valid)),Mean_empirical_SD=smn(x$empirical_sd),Mean_SE=smn(x$mean_se),Mean_SE_to_SD=smn(x$se_to_sd),Risk005=wavg(x$risk_lambda_005,x$attempts),Risk010=wavg(x$risk_lambda_010,x$attempts),Small_A=sum(x$small_A_count)/n,Wald_joint=sum(x$Wald_covered)/n,Chi_joint=sum(x$chi_covered)/n,T_issuance=ni/n,T_joint=nc/n,T_conditional=div(nc,ni),T_mean_halfwidth=wavg(x$t_halfwidth,x$t_issued),T_useful_joint=wavg(x$t_useful_joint,x$attempts))}
+    sim_pool<-function(x){n<-sum(x$attempts);ni<-sum(x$issued);nc<-sum(x$covered);data.frame(Designs=length(unique(x$id)),Attempts=n,Issued=ni,Covered=nc,Issuance=ni/n,Joint=nc/n,Conditional=div(nc,ni),Mean_halfwidth=wavg(x$mean_halfwidth,x$issued),Median_design_halfwidth=smed(x$median_halfwidth),Max_halfwidth=smax(x$max_halfwidth),Useful_joint=wavg(x$useful_joint,x$attempts),Min_design_joint=smin(x$joint))}
+    diag_pool<-function(x){n<-sum(x$attempts);data.frame(Designs=length(unique(x$id)),Attempts=n,Finite_theta=sum(x$finite_theta)/n,Feasible=sum(x$feasible_count)/n,Feasible_given_finite=div(sum(x$feasible_count),sum(x$finite_theta)),Changed=sum(x$changed_count)/n,Rank_deficient=wavg(x$rank_deficient_or_missing,x$attempts),Nonpositive_A=wavg(x$nonpositive_A_rate,x$attempts),Small_A=wavg(x$small_A_rate,x$attempts),Min_A=smin(x$min_A),u_bias=wavg(x$u_bias,x$u_valid),u_RMSE=sqrt(wavg(x$u_rmse^2,x$u_valid)),v_bias=wavg(x$v_bias,x$v_valid),v_RMSE=sqrt(wavg(x$v_rmse^2,x$v_valid)),m_RMSE_mean=smn(x$mean_m_rmse),e_RMSE_mean=smn(x$mean_e_rmse),Propensity_clipping_mean=smn(x$mean_clip),No_observed_D1=wavg(x$no_observed_D1,x$attempts),No_observed_D0=wavg(x$no_observed_D0,x$attempts),Mean_observed_D1=smn(x$mean_observed_D1),Mean_observed_D0=smn(x$mean_observed_D0),Mean_binary_correlation=smn(x$mean_binary_cor))}
+    pair_pool<-function(x){data.frame(Designs=length(unique(x$id)),Attempts=sum(x$attempts),Common_valid=sum(x$common_valid),Common_valid_MSE_difference=wavg(x$mse_difference,x$common_valid),Risk005_difference=wavg(x$risk005_difference,x$attempts),Risk010_difference=wavg(x$risk010_difference,x$attempts),Issuance_difference=wavg(x$issuance_difference,x$attempts),Wald_joint_difference=wavg(x$Wald_joint_difference,x$attempts),Chi_joint_difference=wavg(x$chi_joint_difference,x$attempts),T_joint_difference=wavg(x$t_joint_difference,x$attempts))}
+    root_pool<-function(x){n<-sum(x$attempts);nr<-sum(x$root_estimated);ni<-sum(x$truth_point_evaluable);nc<-sum(x$truth_point_cover);nt<-sum(x$attempts[is.finite(x$true_root)&x$true_root>=0&x$true_root<=1]);data.frame(Designs=length(unique(x$id)),Attempts=n,Truth_root_attempts=nt,Root_estimated=nr/n,Root_bias=wavg(x$root_bias,x$root_estimated),Root_RMSE=sqrt(wavg(x$root_rmse^2,x$root_estimated)),Truth_point_evaluable=div(ni,nt),Truth_point_joint=div(nc,nt),Truth_point_conditional=div(nc,ni))}
+    # Keep only compact report extracts in memory. Full-cell export is by P, not Excel.
+    export_full<-identical(Sys.getenv('FWKC_EXPORT_FULL','0'),'1');primary<-if(grid=='HIST')'fitted_both_richer'else'fitted_both_correct_family'
+    if(file.exists(file.path(out,'COMPLETE.txt')))unlink(file.path(out,'COMPLETE.txt'))
+    export_dir<-if(export_full)ensure(file.path(out,'FULL_CELLS_GZ'))else ''
+    selw<-c(0,.1,.5,.9,1);is_sel<-function(x)round(x*120) %in% round(selw*120)
+    allw<-allp<-vector('list',length(final_paths))
+    # Integrate over every C with equal grid weights. Counts are design-replicate-weight
+    # opportunities, NOT independent Monte Carlo observations. No naive pooled MCSE.
+    whole_point<-function(x){data.frame(Cells=nrow(x),Attempts=sum(x$attempts),Valid=sum(x$valid),Feasible_valid=sum(x$valid_and_feasible),Bias=wavg(x$bias,x$valid),MSE=wavg(x$rmse^2,x$valid),Risk005=wavg(x$risk_lambda_005,x$attempts),Risk010=wavg(x$risk_lambda_010,x$attempts),T_issued=sum(x$t_issued),T_covered=sum(x$t_covered),T_halfwidth=wavg(x$t_halfwidth,x$t_issued),Useful_joint=wavg(x$t_useful_joint,x$attempts),Worst_C_joint=smin(x$t_joint),Worst_C_RMSE=smax(x$rmse),Worst_C_failure=smax(x$failure))}
+    whole_pair<-function(x){data.frame(Cells=nrow(x),Attempts=sum(x$attempts),Common_valid=sum(x$common_valid),MSE_difference=wavg(x$mse_difference,x$common_valid),Risk005_difference=wavg(x$risk005_difference,x$attempts),Risk010_difference=wavg(x$risk010_difference,x$attempts),T_joint_difference=wavg(x$t_joint_difference,x$attempts),Cells_risk005_lower=sum(is.finite(x$risk005_difference)&x$risk005_difference<0),Cells_risk005_higher=sum(is.finite(x$risk005_difference)&x$risk005_difference>0),Cells_MSE_lower=sum(is.finite(x$mse_difference)&x$mse_difference<0),Cells_MSE_higher=sum(is.finite(x$mse_difference)&x$mse_difference>0))}
+    wp<-sp<-dp<-rp<-pw<-ps<-worst<-vector('list',length(final_paths));imported<-integer(length(final_paths));rows_w<-rows_p<-0
+    primary_export<-TRUE;primary_path<-file.path(out,'primary_all_grid.csv.gz');primary_tmp<-paste0(primary_path,'.partial');if(primary_export){primary_con<-gzfile(primary_tmp,'wt',compression=3);on.exit(try(close(primary_con),silent=TRUE),add=TRUE)}
+    for(i in seq_along(final_paths)){
+      z<-readRDS(final_paths[i]);stopifnot(identical(z$meta$version,version),z$meta$id==design$id[i],z$meta$B==B,nrow(z$weight)==length(w)*length(targets)*length(modes)*length(corrections),all(z$weight$attempts==B),!anyDuplicated(z$weight[c('method','correction','estimand','C')]))
+      stopifnot(setequal(unique(z$weight$C),w),setequal(unique(z$weight$method),modes),setequal(unique(z$weight$correction),corrections),setequal(unique(z$weight$estimand),targets))
+      if(primary_export){pr0<-z$weight[z$weight$method%in%c(primary,'IPW_oracle_e')&z$weight$estimand%in%c('DELTA','LOSS'),c('id','P','n','G','DGM','selection','support','method','correction','estimand','C','truth','attempts','valid','failure','valid_and_feasible_rate','bias','rmse','mcse_bias','mcse_rmse','t_issuance','t_joint','t_conditional','t_halfwidth','risk_lambda_005','risk_lambda_010'),drop=FALSE]
+      write.table(pr0,primary_con,sep=',',row.names=FALSE,col.names=i==1L,append=i>1L,na='NA',qmethod='double')}
+      stopifnot(nrow(z$paired_weight)==(3*length(modes)+length(modes)-1)*length(w)*length(targets),all(z$paired_weight$attempts==B),!anyDuplicated(z$paired_weight[c('method','correction','reference_method','reference_correction','estimand','C')]),all(z$simultaneous$attempts==B),all(z$diagnostics$attempts==B))
+      dims<-c('id','P','n','G','DGM','selection','support','method','correction','estimand')
+      allw[[i]]<-group_by(z$weight,dims,whole_point)
+      allp[[i]]<-group_by(z$paired_weight,c(dims,'reference_method','reference_correction'),whole_pair)
+      stopifnot(all(allw[[i]]$Cells==length(w)),all(allp[[i]]$Cells==length(w)))
+      imported[i]<-z$meta$imported;rows_w<-rows_w+nrow(z$weight);rows_p<-rows_p+nrow(z$paired_weight)
+      wp[[i]]<-z$weight[is_sel(z$weight$C),c('id','P','n','G','DGM','selection','support','method','correction','estimand','C','attempts','valid','valid_and_feasible','small_A_count','bias','rmse','empirical_sd','mean_se','se_to_sd','risk_lambda_005','risk_lambda_010','Wald_covered','chi_covered','t_issued','t_covered','t_halfwidth','t_useful_joint'),drop=FALSE]
+      sp[[i]]<-z$simultaneous;dp[[i]]<-z$diagnostics;rp[[i]]<-z$roots;pw[[i]]<-z$paired_weight[is_sel(z$paired_weight$C)&z$paired_weight$estimand=='DELTA',,drop=FALSE];ps[[i]]<-z$paired_sim
+      # Worst cells are selected across ALL 121 weights, not only table weights.
+      x<-z$weight[z$weight$estimand=='DELTA',,drop=FALSE];take<-function(v,dec=FALSE){o<-order(v,decreasing=dec,na.last=NA);head(o,3)}
+      ii<-unique(c(take(x$t_joint),take(x$rmse,TRUE),take(x$failure,TRUE),take(x$t_halfwidth,TRUE),take(abs(x$bias),TRUE),take(abs(x$se_to_sd-1),TRUE)))
+      worst[[i]]<-x[ii,c('id','P','n','G','DGM','selection','support','method','correction','C','attempts','valid','failure','bias','rmse','empirical_sd','mean_se','se_to_sd','mcse_bias','mcse_rmse','t_issuance','t_joint','t_conditional','t_halfwidth','t_mcse_joint'),drop=FALSE]
+      if(i%%32L==0L){cat('Publication aggregation:',i,'/',length(final_paths),'\n');flush.console()}
+    }
+    if(primary_export){close(primary_con);if(file.exists(primary_path))unlink(primary_path);stopifnot(file.rename(primary_tmp,primary_path))}
+    W<-do.call(rbind,wp);S<-do.call(rbind,sp);Dg<-do.call(rbind,dp);Rt<-do.call(rbind,rp);Pw<-do.call(rbind,pw);Ps<-do.call(rbind,ps);Worst<-do.call(rbind,worst);rm(wp,sp,dp,rp,pw,ps,worst);gc()
+    AW<-do.call(rbind,allw);AP<-do.call(rbind,allp);rm(allw,allp);gc()
+    # Preserve integrated summaries by each original design as compact compressed CSVs.
+    # Optional lossless CSV.gz export of every full factorial cell and paired result.
+    # Each file is streamed one design at a time; RDS are always retained even when disabled.
+    if(export_full){for(p in sort(unique(design$p))){ix<-which(design$p==p);for(nm in c('weight','paired_weight')){
+        dest<-file.path(export_dir,sprintf('%s_P_%03d.csv.gz',nm,round(100*p)));tmp<-paste0(dest,'.partial');con<-gzfile(tmp,'wt',compression=3)
+        tryCatch({for(j in seq_along(ix)){z<-readRDS(final_paths[ix[j]]);write.table(z[[nm]],con,sep=',',row.names=FALSE,col.names=j==1L,append=j>1L,na='NA',qmethod='double')}},finally=close(con));if(file.exists(dest))unlink(dest);stopifnot(file.rename(tmp,dest))
+      };cat('Full compressed export P=',p,'\n');flush.console()}}
+    gzwrite<-function(x,path){con<-gzfile(path,'wt',compression=3);tryCatch(write.csv(x,con,row.names=FALSE,na='NA'),finally=close(con))}
+    gzwrite(S,file.path(out,'simultaneous_summary.csv.gz'));gzwrite(Dg,file.path(out,'diagnostic_summary.csv.gz'));gzwrite(Rt,file.path(out,'root_summary.csv.gz'));gzwrite(Ps,file.path(out,'paired_simultaneous.csv.gz'));gzwrite(W,file.path(out,'selected_weights.csv.gz'));gzwrite(Pw,file.path(out,'paired_selected_weights.csv.gz'))
+    audit<-data.frame(version=version,grid=grid,designs=nrow(design),outer_per_design=B,outer_total=nrow(design)*B,weights=length(w),base_methods=length(modes),corrections=length(corrections),estimands=length(targets),band_methods=length(rad),weight_summary_rows=rows_w,expected_weight_rows=nrow(design)*length(w)*length(modes)*length(corrections)*length(targets),paired_weight_rows=rows_p,imported_V48_attempts=sum(imported),completed=length(final_paths),full_csv_gz=export_full)
+    stopifnot(audit$weight_summary_rows==audit$expected_weight_rows,rows_p==nrow(design)*(3*length(modes)+length(modes)-1)*length(w)*length(targets));write.csv(audit,file.path(out,'coverage_audit.csv'),row.names=FALSE)
+    write.csv(data.frame(id=design$id,V48_imported=imported,V49_generated=B-imported),file.path(out,'checkpoint_provenance.csv'),row.names=FALSE)
+    gzwrite(AW,file.path(out,'all121_by_design.csv.gz'));gzwrite(AP,file.path(out,'all121_paired_by_design.csv.gz'))
+    # Tables are numbered V49-xx to avoid changing existing manuscript numbering.
+    tables<-list();notes<-character();kind<-character()
+    addtab<-function(id,x,note,section='Supplement'){tables[[id]]<<-x;notes[id]<<-note;kind[id]<<-section}
+    primary<-if(grid=='HIST')'fitted_both_richer'else'fitted_both_correct_family';focus<-c(primary,'oracle_both','IPW_oracle_e');midw<-W[abs(W$C-.5)<1e-12,,drop=FALSE];del<-W[W$estimand=='DELTA',,drop=FALSE];dmid<-midw[midw$estimand=='DELTA',,drop=FALSE]
+    base_note<-paste('Descriptive pooling over indicated designs; R =',B,'outer attempts per design. Counts and rates use all attempts unless stated. No pooled calibration claim. Raw-score covariance is reused at corrected centres; those intervals are exploratory.')
+    addtab('V49_01_Design_and_completeness',audit,'Every prespecified design is completed with 1000 attempts. FULL and HIST have distinct generators.','Main')
+    mt<-group_by(dmid[dmid$method%in%focus,],c('selection','method','correction'),point_pool)
+    addtab('V49_02A_Midpoint_accuracy',mt[c('selection','method','correction','Attempts','Valid','Failure','Bias','RMSE','Risk005')],paste('Difference in kappa at c=0.5; oracle methods are simulation-only. Bias and RMSE are pooled over valid attempts.',base_note),'Main')
+    addtab('V49_02B_Midpoint_uncertainty',mt[c('selection','method','correction','Feasible_valid','T_issuance','T_joint','T_conditional','T_mean_halfwidth','T_useful_joint')],paste('t-adjusted ellipsoid evaluated at c=0.5.',base_note),'Main')
+    st<-group_by(S[S$estimand=='DELTA'&S$method%in%focus,],c('selection','method','correction','band'),sim_pool)
+    addtab('V49_03_Simultaneous_bands',st[c('selection','method','correction','band','Attempts','Issuance','Joint','Conditional','Mean_halfwidth','Useful_joint')],paste('Coverage across 121 weights. Wald all-weights is diagnostic, not a nominal simultaneous procedure. Hotelling and Bonferroni-t are approximate here.',base_note),'Main')
+    dt<-group_by(Dg[Dg$method%in%focus,],c('selection','method','correction'),diag_pool)
+    addtab('V49_04A_Feasibility',dt[c('selection','method','correction','Attempts','Finite_theta','Feasible','Changed','Nonpositive_A','Small_A')],paste('Feasibility is a structural property, not proof of lower RMSE.',base_note),'Main')
+    addtab('V49_04B_Moment_errors',dt[c('selection','method','correction','u_bias','u_RMSE','v_bias','v_RMSE','m_RMSE_mean','e_RMSE_mean')],paste('u,v errors assess moment estimation; correct-family labels apply to MAR only.',base_note),'Main')
+    pt<-group_by(Pw[abs(Pw$C-.5)<1e-12&Pw$method==Pw$reference_method&Pw$method%in%focus,],c('selection','method','correction','reference_correction'),pair_pool)
+    addtab('V49_05_Paired_projection',pt[c('selection','method','correction','reference_correction','Common_valid','Common_valid_MSE_difference','Risk005_difference','T_joint_difference')],paste('Negative common-valid MSE or risk difference favors the first method; positive joint-coverage difference favors it in coverage, not necessarily efficiency.',base_note),'Main')
+    tr<-read.csv(file.path(out,'truth_grid.csv'));tr<-tr[!duplicated(tr[c('DGM','P')]),c('DGM','P','p','a','b','u','v','agreement_root','loss_root')];tr$agreement_minus_loss<-tr$agreement_root-tr$loss_root
+    addtab('V49_06_Reference_crossovers',tr,'Quadrature-based model truth, not estimates from finite samples. No universal ordering of the two crossovers is asserted.','Main')
+    addtab('V49_04C_All_diagnostics',group_by(Dg,c('selection','method','correction'),diag_pool),base_note)
+    addtab('V49_07_All_estimands_midpoint',group_by(midw,c('selection','method','correction','estimand'),point_pool),base_note)
+    addtab('V49_08_Endpoints_and_selected_weights',group_by(del,c('selection','method','correction','C'),point_pool),paste('C = 0, 0.1, 0.5, 0.9, 1 shown; all 121 values are retained in full-cell files.',base_note))
+    addtab('V49_09_Prevalence_by_weight',group_by(del[del$method%in%focus,],c('selection','P','C','method','correction'),point_pool),paste('Selected weights for readable publication tables; exact full P-by-C-by-n-by-G-by-mechanism cells are in design RDS and optional CSV.gz.',base_note))
+    addtab('V49_10_Sample_size_and_clusters',group_by(dmid[dmid$method%in%focus,],c('selection','n','G','method','correction'),point_pool),base_note)
+    addtab('V49_11_Retest_support',group_by(dmid,c('selection','support','method','correction'),point_pool),base_note)
+    addtab('V49_12_All_simultaneous',group_by(S,c('selection','method','correction','estimand','band'),sim_pool),base_note)
+    addtab('V49_13_Paired_selected_weights',group_by(Pw,c('selection','C','method','correction','reference_method','reference_correction'),pair_pool),base_note)
+    addtab('V49_14_Paired_simultaneous',group_by(Ps[Ps$estimand=='DELTA',],c('selection','method','correction','reference_method','reference_correction','band'),function(x)data.frame(Designs=length(unique(x$id)),Attempts=sum(x$attempts),Coverage_difference=wavg(x$coverage_difference,x$attempts),Issuance_difference=wavg(x$issuance_difference,x$attempts))),base_note)
+    addtab('V49_15_Root_diagnostics',group_by(Rt,c('selection','method','correction','root'),root_pool),paste('Truth-point Fieller membership is a diagnostic; not a reported confidence-set issuance rate. Root errors use available interior or endpoint roots.',base_note))
+    addtab('V49_16_Worst_coverage',head(Worst[order(Worst$t_joint,Worst$t_issuance,na.last=TRUE),],30),paste('Worst design/method/weight cells across all 121 weights; selected by joint coverage.',base_note))
+    addtab('V49_17_Worst_RMSE',head(Worst[order(-Worst$rmse,na.last=TRUE),],30),paste('Largest conditional RMSE; failures are reported separately.',base_note))
+    addtab('V49_18_Widest_bands',head(Worst[order(-Worst$t_halfwidth,na.last=TRUE),],30),paste('Largest mean pointwise t half-width, which can expose uninformative coverage.',base_note))
+    addtab('V49_19_Mechanism_and_support',group_by(Dg[Dg$method%in%focus,],c('DGM','selection','support','method','correction'),diag_pool),base_note)
+    addtab('V49_20_Moment_errors_by_P_n',group_by(Dg[Dg$method%in%focus,],c('selection','P','n','G','method','correction'),diag_pool),base_note)
+    addtab('V49_21_Largest_absolute_bias',head(Worst[order(-abs(Worst$bias),na.last=TRUE),],30),paste('Largest absolute bias across every weight and design.',base_note))
+    addtab('V49_22_Worst_SE_SD_disagreement',head(Worst[order(-abs(Worst$se_to_sd-1),na.last=TRUE),],30),paste('Largest discrepancy between mean SE and empirical SD; undefined ratios excluded from ranking.',base_note))
+    addtab('V49_23_Worst_failure',head(Worst[order(-Worst$failure,na.last=TRUE),],30),base_note)
+    # Include legacy evidence as a separate audited count, not pooled with new V49 results.
+    legacy<-data.frame(Evidence=c('Historical point summaries','Historical interval summaries','Historical reference truth'),Expected=c(94770,94770,1215),Previously_audited_unique=c(94770,94770,1215),Missing_keys=c(0,0,0),Duplicate_keys=c(0,0,0))
+    addtab('V49_24_Historical_evidence_inventory',legacy,'Counts from the earlier V48 archive-grid audit of the supplied Excel summaries. Not a fresh v102 replay or a new coverage calculation. No pooling with V49.')
+    scope<-data.frame(Reviewer_comments=c('12,28,30','16,46','24,25,26,37','35','33,36,41','38,49','39,40,43,45','7-9,18-20,31-34'),V49_evidence=c('Denominator and feasibility diagnostics; paired comparisons and failure-adjusted risk','Correct/restricted nuisance families; oracle contrasts; MAR vs MNAR','Full factorial design and binary correlations; historical extension separate','Nuisance prediction RMSE and moment errors (not a convergence proof)','Finite-grid band evaluation; no new bootstrap; exploratory projection inference','Executable new engine, seeds, checkpoints, tables and manifests; historical replay still outstanding','No clinical selection, ethics, or clinical-cost verification in this simulation','Covariate-dependent loss and smoothed dominance tests from the other paper are not replicated'),Status=c('Evaluated after FULL','Evaluated after FULL','Evaluated after FULL','Diagnostic only','Partial; prior evidence remains separate','Partial','Not resolved','Different estimand/method'))
+    addtab('V49_25_Reviewer_evidence_scope',scope,'Crosswalk to Report_Kappa. The reviewer report concerns another manuscript; do not claim all comments are closed. Production results must be reviewed before replying.')
+    # Production-only additions. No automatic declaration of dominance or novelty.
+    whole_pool<-function(x){n<-sum(x$Attempts);v<-sum(x$Valid);ni<-sum(x$T_issued);nc<-sum(x$T_covered);data.frame(Designs=length(unique(x$id)),Design_weight_cells=sum(x$Cells),Attempts=n,Valid=v,Failure=1-v/n,Feasible_valid=sum(x$Feasible_valid)/n,Bias=wavg(x$Bias,x$Valid),RMSE=sqrt(wavg(x$MSE,x$Valid)),Risk005=wavg(x$Risk005,x$Attempts),Risk010=wavg(x$Risk010,x$Attempts),T_issuance=ni/n,T_joint=nc/n,T_conditional=div(nc,ni),T_halfwidth=wavg(x$T_halfwidth,x$T_issued),T_useful_joint=wavg(x$Useful_joint,x$Attempts),Worst_cell_joint=smin(x$Worst_C_joint),Worst_cell_RMSE=smax(x$Worst_C_RMSE),Worst_cell_failure=smax(x$Worst_C_failure))}
+    whole_pair_pool<-function(x){data.frame(Designs=length(unique(x$id)),Design_weight_cells=sum(x$Cells),Attempts=sum(x$Attempts),Common_valid=sum(x$Common_valid),Common_valid_MSE_difference=wavg(x$MSE_difference,x$Common_valid),Risk005_difference=wavg(x$Risk005_difference,x$Attempts),Risk010_difference=wavg(x$Risk010_difference,x$Attempts),T_joint_difference=wavg(x$T_joint_difference,x$Attempts),Cells_risk005_lower=sum(x$Cells_risk005_lower),Cells_risk005_higher=sum(x$Cells_risk005_higher),Cells_MSE_lower=sum(x$Cells_MSE_lower),Cells_MSE_higher=sum(x$Cells_MSE_higher))}
+    allnote<-paste('Every one of the 121 weights, equally weighted within each design. Pooled counts are design-replicate-weight opportunities, not independent draws. Conditional RMSE uses valid points; risk charges failures. No pooled Monte Carlo SE across correlated weights.',base_note)
+    allmain<-group_by(AW[AW$estimand%in%c('DELTA','LOSS')&AW$method%in%focus,],c('selection','method','correction','estimand'),whole_pool)
+    addtab('V49F_26_All121_primary_accuracy',allmain[c('selection','method','correction','estimand','Designs','Failure','Bias','RMSE','Risk005','Risk010')],allnote,'Main')
+    addtab('V49F_27_All121_primary_uncertainty',allmain[c('selection','method','correction','estimand','T_issuance','T_joint','T_conditional','T_halfwidth','T_useful_joint','Worst_cell_joint')],paste('These are pooled pointwise outcomes, NOT simultaneous coverage.',allnote),'Main')
+    allpair<-group_by(AP[AP$estimand%in%c('DELTA','LOSS')&AP$method==AP$reference_method&AP$method%in%focus,],c('selection','method','correction','reference_correction','estimand'),whole_pair_pool)
+    addtab('V49F_28_All121_paired_corrections',allpair[c('selection','method','correction','reference_correction','estimand','Common_valid','Common_valid_MSE_difference','Risk005_difference','Risk010_difference','Cells_risk005_lower','Cells_risk005_higher')],paste('Negative differences favor the first procedure. Counts of better/worse cells are descriptive and are not hypothesis tests.',allnote),'Main')
+    addtab('V49F_29_All121_all_methods',group_by(AW,c('DGM','selection','method','correction','estimand'),whole_pool),allnote)
+    addtab('V49F_30_All121_P_n_G',group_by(AW[AW$method==primary&AW$estimand%in%c('DELTA','LOSS'),],c('DGM','selection','support','P','n','G','correction','estimand'),whole_pool),allnote)
+    addtab('V49F_31_All121_all_paired',group_by(AP,c('DGM','selection','method','correction','reference_method','reference_correction','estimand'),whole_pair_pool),allnote)
+    # Exact Monte Carlo binomial intervals are design-wise, not multiplicity-adjusted.
+    calibration<-function(x){data.frame(Designs=nrow(x),Mean_joint=mean(x$joint),Minimum_joint=min(x$joint),Designs_below_095=sum(x$joint<.95),Designs_MC_upper_below_095=sum(x$mc_upper<.95),Designs_MC_lower_above_095=sum(x$mc_lower>.95),Designs_MC_interval_contains_095=sum(x$mc_lower<=.95&x$mc_upper>=.95),Mean_issuance=mean(x$issuance),Mean_useful_joint=mean(x$useful_joint),Mean_halfwidth=wavg(x$mean_halfwidth,x$issued))}
+    cal<-group_by(S,c('DGM','selection','support','method','correction','estimand','band'),calibration)
+    addtab('V49F_32_Designwise_calibration',cal,'Design-level exact binomial Monte Carlo intervals for joint coverage. Counts of intervals excluding 0.95 are descriptive, not multiplicity-adjusted. Corrected-centre bands remain exploratory.')
+    # Direct comparison of roots on the full reference grid (not an inference result).
+    tt<-read.csv(file.path(out,'truth_grid.csv'))
+    stopifnot(all(is.finite(tt$K1)),all(is.finite(tt$KA)),max(abs(tt$DELTA-(tt$KA-tt$K1)))<1e-12,max(abs(tt$LOSS-(tt$v-tt$C*(tt$u+tt$v))))<1e-12)
+    refcheck<-group_by(tt,c('DGM','P'),function(x){b0<-(1-x$p[1])*(x$b[1]*x$u[1]-x$a[1]*x$v[1]);b1<-x$a[1]*x$v[1]-x$b[1]*x$u[1]-x$p[1]^2*(x$u[1]+x$v[1])+x$p[1]*x$u[1];q0<-x$a+x$b;q1<-q0+x$u+x$v;A0<-x$C*x$p+(1-x$C)*q0-x$p*q0;A1<-x$C*x$p+(1-x$C)*q1-x$p*q1;err<-max(abs(x$DELTA*A0*A1-b0-b1*x$C));stopifnot(err<1e-10);rk<-x$agreement_root[1];rl<-x$loss_root[1];cuts<-sort(unique(c(0,1,c(rk,rl)[is.finite(c(rk,rl))&c(rk,rl)>0&c(rk,rl)<1])));midc<-(head(cuts,-1)+tail(cuts,-1))/2;disagree<-sum(diff(cuts)[sign(b0+b1*midc)*sign(x$v[1]-midc*(x$u[1]+x$v[1]))>0]);data.frame(Agreement_root=rk,Loss_root=rl,Root_difference=rk-rl,Interior_disagreement_length=disagree,Grid_disagreement_count=sum(abs(x$DELTA)>1e-12&abs(x$LOSS)>1e-12&sign(x$DELTA)*sign(x$LOSS)>0),Minimum_denominator=min(A0,A1),Affine_identity_error=err)})
+    addtab('V49F_33_Agreement_loss_identity',refcheck,'Reference arithmetic, not Monte Carlo performance. Opposing policy preferences occur where DELTA and LOSS have the same nonzero sign. Disagreement length is evaluated exactly on intervals partitioned by the interior roots (positive denominators). No continuum coverage claim.','Main')
+    # A compact evidence matrix with actual computed results; preserve contrary evidence.
+    d0<-Dg[Dg$correction=='JOINT',];feas_ok<-sum(d0$feasible_count)==sum(d0$finite_theta)
+    stopifnot(feas_ok)
+    evidence<-data.frame(Contribution=c('Five-mass affine agreement-loss crossover','Joint probability feasibility','Estimation accuracy and failure-aware risk','Paired correction comparisons','Double robustness and positivity','Simultaneous finite-grid inference','Root uncertainty and nonlinear image','Historical and clinical evidence'),Result=c(paste('Maximum affine identity residual:',format(max(refcheck$Affine_identity_error),scientific=TRUE)),paste(sum(d0$feasible_count),'feasible of',sum(d0$finite_theta),'finite JOINT estimates; nonfinite attempts retained'), 'See V49F_26 and V49F_29; report both error and failures.', 'See V49F_28 and V49F_31; negative and positive differences retained.', 'See V49_04C and V49_20; compare u,v within MAR and contrast MNAR separately.', 'See V49_03 and V49F_32; evaluate width and issuance jointly with coverage.', 'See V49_15 and archived nonlinear summaries; truth-point membership is not a confidence-set issuance rate.', 'Separate archived evidence; no pooling with this new generator.'),Scope=c('Numerical verification, not an originality proof','Structural check, not statistical dominance','Descriptive; inspect design-specific results','Matched datasets; not a universal superiority claim','Finite-sample assessment; no new convergence proof','Raw approximate bands; projected-centre bands exploratory','No certified continuous-domain or new nonlinear confidence-set computation','Clinical provenance and original historical estimator replay remain separate'))
+    addtab('V49F_34_Innovation_evidence',evidence,'Evidence map, not an automated acceptance decision. Interpret results in the manuscript and verify reviewer applicability.','Main')
+    # Actual-data results text (not a claim of significance or acceptance).
+    fm<-function(x)if(length(x)==1&&is.finite(x))formatC(x,digits=4,format='g')else 'NA'
+    pc<-function(x)if(length(x)==1&&is.finite(x))paste0(formatC(100*x,digits=2,format='f'),'%')else 'NA'
+    textlines<-c('Suggested Results text -- verify against the tables before insertion',paste0('The ',grid,' experiment comprised ',nrow(design),' prespecified designs, each with 1,000 independent outer replicates. Each outer dataset was evaluated over the same 121 loss weights, with four targets and 24 estimator-correction combinations. The five interval constructions were assessed without additional bootstrap. Results from different data-generating mechanisms are descriptive, not pooled evidence of uniform coverage.'),paste0('Of ',sum(d0$attempts),' attempted JOINT estimates, ',sum(d0$finite_theta),' were finite and ',sum(d0$feasible_count),' met all joint probability constraints. Feasibility alone does not imply improved estimation or calibrated inference.'))
+    for(sel in unique(allmain$selection)){for(tg in c('DELTA','LOSS')){a0<-allmain[allmain$selection==sel&allmain$method==primary&allmain$estimand==tg,];if(nrow(a0)!=3L)next;ii<-match(c('RAW','MARGINAL','JOINT'),a0$correction);a0<-a0[ii,];textlines<-c(textlines,paste0('For ',sel,' and ',tg,', the conditional RMSE over valid design-replicate-weight opportunities was ',paste(vapply(a0$RMSE,fm,''),collapse=', '),' for RAW, MARGINAL and JOINT, respectively; the corresponding failure proportions were ',paste(vapply(a0$Failure,pc,''),collapse=', '),'. Failure-adjusted risk (lambda = 0.05) was ',paste(vapply(a0$Risk005,fm,''),collapse=', '),'. These results use all 121 weights; within-dataset weights are correlated.'))}}
+    for(sel in unique(S$selection)){x<-S[S$selection==sel&S$method==primary&S$estimand=='DELTA'&S$band=='t',];if(!nrow(x))next;x<-group_by(x,'correction',sim_pool);x<-x[match(c('RAW','MARGINAL','JOINT'),x$correction),];textlines<-c(textlines,paste0('For ',sel,', t-inflated ellipsoid grid-wide joint coverage was ',paste(vapply(x$Joint,pc,''),collapse=', '),' for RAW, MARGINAL and JOINT, respectively, with mean half-widths ',paste(vapply(x$Mean_halfwidth,fm,''),collapse=', '),'. The corrected-centre intervals reuse raw-score covariance and are exploratory. These descriptive averages do not establish 95% coverage in every design.'))}
+    textlines<-c(textlines,'For double robustness, compare the raw u and v moment errors in MAR, retaining oracle and estimated nuisances as distinct cases. MNAR evaluates violation of the identifying assumption, not the MAR double-robustness theorem.','The reference truth checks verify the affine agreement numerator and direct loss formula; the ordering of the two crossovers is not universal. No new originality proof, certified continuum-wide confidence band, post-projection inference theorem, or clinical source verification is implied.')
+    writeLines(textlines,file.path(pub,'Suggested_Results_text.txt'))
+    # Export every publication table as CSV + TSV (easy Word paste); Word-compatible HTML.
+    esc<-function(x){x<-gsub('&','&amp;',as.character(x),fixed=TRUE);x<-gsub('<','&lt;',x,fixed=TRUE);gsub('>','&gt;',x,fixed=TRUE)}
+    fmt<-function(x){if(is.numeric(x)){v<-ifelse(is.finite(x),ifelse(abs(x)>=10000|(abs(x)>0&abs(x)<.0001),formatC(x,format='g',digits=5),formatC(x,format='f',digits=4)), '\u2014');return(v)};ifelse(is.na(x),'\u2014',as.character(x))}
+    html_table<-function(x,id,note){head<-paste0('<tr>',paste0('<th>',esc(gsub('_',' ',names(x),fixed=TRUE)),'</th>',collapse=''),'</tr>');vals<-lapply(x,fmt);rows<-vapply(seq_len(nrow(x)),function(i)paste0('<tr>',paste0('<td>',esc(vapply(vals,function(v)v[i],'')),'</td>',collapse=''),'</tr>'),'');c(paste0('<h2>',esc(gsub('_',' ',id,fixed=TRUE)),'</h2>'),paste0('<p class="note">',esc(note),'</p>'),'<table>',head,rows,'</table>')}
+    for(id in names(tables)){x<-tables[[id]];write.csv(x,file.path(pub,paste0(id,'.csv')),row.names=FALSE,na='NA');write.table(x,file.path(pub,paste0(id,'.tsv')),sep='\t',row.names=FALSE,quote=FALSE,na='NA')}
+    manifest<-data.frame(table=names(tables),section=unname(kind[names(tables)]),rows=vapply(tables,nrow,1L),note=unname(notes[names(tables)]));write.csv(manifest,file.path(pub,'TABLE_INDEX.csv'),row.names=FALSE)
+    title<-paste('FWKC V49 FINAL',grid,'R =',B,'PRODUCTION RUN')
+    for(sec in c('Main','Supplement')){f<-file.path(pub,paste0(sec,'_Tables.html'));con<-file(f,'wt',encoding='UTF-8');tryCatch({writeLines(c('<!doctype html><html><head><meta charset="utf-8"><style>body{font:11pt Calibri,Arial;color:#203040}h1{font-size:20pt}h2{font-size:14pt;margin-top:24pt}table{border-collapse:collapse;font-size:9pt;margin-bottom:20pt}th{background:#e7eef3;color:#152a3a}th,td{border:1px solid #b4c3ce;padding:4px 6px;text-align:right}th:first-child,td:first-child{text-align:left}.note{font-size:10pt;color:#334455}tr:nth-child(even){background:#f6f8fa}</style></head><body>',paste0('<h1>',esc(title),' - ',sec,' tables</h1>'),'<p>Generated directly from simulation outputs. Verify final table numbering, scientific interpretation and journal layout before insertion. Corrected-centre intervals are exploratory. No bootstrap in this run.</p>'),con);for(id in names(tables)[kind[names(tables)]==sec])writeLines(html_table(tables[[id]],id,notes[id]),con);writeLines('</body></html>',con)},finally=close(con))}
+    writeLines(c(title,paste('Designs:',nrow(design)),paste('Outer attempts:',nrow(design)*B),paste('V48 reused:',sum(imported)),paste('Full weight rows:',rows_w),paste('Full paired rows:',rows_p),'All weights and all estimands saved in design_summaries/*.rds.','primary_all_grid.csv.gz retains every design and all 121 weights for the primary fitted estimator and IPW, DELTA and LOSS.','Publications: PUBLICATION_TABLES/Main_Tables.html and Supplement_Tables.html; CSV and TSV equivalents.','Production run: 1000 outer datasets per design. Interpret heterogeneous design summaries descriptively.','No inner bootstrap. No exact continuous-domain coverage guarantee.','Small A diagnostic: positive denominator <0.001; numerical definition threshold 1e-10. Useful-band diagnostic: half-width <=1 (kappa), <=0.05 (LOSS); no exclusion of wider intervals.','MARGINAL and JOINT bands use raw covariance, exploratory; do not claim valid post-projection inference.','No full historical v102 replay; no clinical source audit in this script.','See README for reviewer scope and definitions.'),file.path(pub,'RESULTS_README.txt'))
+    writeLines(c(version,stage,grid,paste('Completed designs:',nrow(design)),paste('Outer replicates per design:',B),paste('Imported V48 attempts:',sum(imported)),paste('Publication tables:',length(tables)),format(Sys.time())),file.path(out,'COMPLETE.txt'))
+    # Small portable bundle (base R internal tar, no external ZIP program required).
+    bundle<-file.path(out,'FWKC_V49_PUBLICATION_UPLOAD.tar.gz');oldwd<-getwd()
+    tryCatch({setwd(out);members<-c('PUBLICATION_TABLES','COMPLETE.txt','coverage_audit.csv','design.csv','truth_grid.csv','truth_checks.csv','checkpoint_provenance.csv','import_status.txt','config.rds','sessionInfo.txt','progress.log');members<-members[file.exists(members)];utils::tar(bundle,files=members,compression='gzip',tar='internal');if(file.exists(bundle))cat('Upload this compact archive:',bundle,'\n')},error=function(e)cat('Optional upload archive could not be created; upload PUBLICATION_TABLES instead:',conditionMessage(e),'\n'),finally=setwd(oldwd))
+    cat('COMPLETE:',out,'\nPublication tables:',pub,'\n');flush.console()
+    invisible(out)
+}
+
+final_driver <- function(){
+  # Explicit production mode only; inherited stage/reps settings cannot reduce B.
+  # Default both grids. Optional explicit scope override only to run one grid.
+  scope<-toupper(Sys.getenv('FWKC_FINAL_SCOPE','BOTH'))
+  stopifnot(scope %in% c('BOTH','FULL','HIST'))
+  grids<-if(scope=='BOTH')c('FULL','HIST')else scope
+  base<-Sys.getenv('LOCALAPPDATA','');if(!nzchar(base)||!dir.exists(base))base<-path.expand('~')
+  root<-Sys.getenv('FWKC_OUT','');if(!nzchar(root))root<-file.path(base,'FWKC_V49_results')
+  if(!dir.exists(root))dir.create(root,recursive=TRUE,showWarnings=FALSE)
+  root<-normalizePath(root,winslash='/',mustWork=TRUE)
+  Sys.setenv(FWKC_OUT=root)
+  # Avoid concurrent combined jobs. Per-grid locks are also checked by main().
+  lock<-file.path(root,'FINAL_RUNNING_LOCK');if(!dir.create(lock,showWarnings=FALSE))stop('Final run lock exists: ',lock,' . Remove only if no R workers are running.')
+  on.exit(unlink(lock,recursive=TRUE),add=TRUE)
+  finaldir<-file.path(root,paste0('FINAL_',scope));dir.create(finaldir,showWarnings=FALSE)
+  marker<-file.path(finaldir,'FINAL_COMPLETE.txt');unlink(marker)
+  oldbundle<-file.path(finaldir,'FWKC_V49_FINAL_PUBLICATION_UPLOAD.tar.gz');unlink(oldbundle)
+  cat('FINAL production: 1000 outer replicates per design. Grids:',paste(grids,collapse=', '),'\n')
+  outputs<-setNames(lapply(grids,main),grids)
+  audit<-do.call(rbind,lapply(outputs,function(x)read.csv(file.path(x,'coverage_audit.csv'))))
+  stopifnot(all(audit$outer_per_design==1000),all(audit$designs==audit$completed),all(audit$weight_summary_rows==audit$expected_weight_rows),all(audit$weights==121),all(audit$designs==ifelse(audit$grid=='FULL',624,270)),all(audit$outer_total==audit$designs*1000),all(file.exists(file.path(unlist(outputs,use.names=FALSE),'COMPLETE.txt'))))
+  write.csv(audit,file.path(finaldir,'FINAL_GRID_AUDIT.csv'),row.names=FALSE)
+  archive<-file.path(finaldir,'ARCHIVED_EVIDENCE');dir.create(archive,showWarnings=FALSE)
+  # Embedded historical source CSVs supplied by the author; not fresh simulations.
+  legacy<-list(
+    Archived_nominal_bands=paste0(
+      "design,estimator,method,n,covered,issued,mean_halfwidth\n",
+      "G10 common moderate known,AIPW,Bonferroni t,1000,997,1000,0.18587606639856213\n",
+      "G10 common moderate known,AIPW,Ellipsoid chi-square,1000,963,1000,0.11377363830985474\n",
+      "G10 common moderate known,AIPW,Ellipsoid t-inflated,1000,972,1000,0.13131560215921428\n",
+      "G10 common moderate known,AIPW,Gaussian max,1000,872,1000,0.07881976317634122\n",
+      "G10 common moderate known,AIPW,Hotelling F,1000,1000,1000,0.2305362190282164\n",
+      "G10 common moderate known,AIPW,Multivariate max-t,1000,930,1000,0.09334252943266932\n",
+      "G10 common moderate known,AIPW,Wald joint,1000,797,1000,0.06702026867379642\n",
+      "G10 common moderate known,AIPW,Wild score-t,1000,935,1000,0.09788732715110662\n",
+      "G10 common moderate known,Complete data oracle,Ellipsoid chi-square,1000,970,1000,0.08751146016855699\n",
+      "G10 common moderate known,Complete data oracle,Gaussian max,1000,874,1000,0.06085020817300225\n",
+      "G10 common moderate known,Complete data oracle,Wald joint,1000,796,1000,0.0515500924437336\n",
+      "G10 common moderate known,IPW,Bonferroni t,1000,996,1000,0.21304352158375303\n",
+      "G10 common moderate known,IPW,Ellipsoid chi-square,1000,959,1000,0.13040267657135632\n",
+      "G10 common moderate known,IPW,Ellipsoid t-inflated,1000,978,1000,0.15050855586164108\n",
+      "G10 common moderate known,IPW,Gaussian max,1000,861,1000,0.0900605251672242\n",
+      "G10 common moderate known,IPW,Hotelling F,1000,1000,1000,0.2642311563074619\n",
+      "G10 common moderate known,IPW,Multivariate max-t,1000,919,1000,0.10643643545054307\n",
+      "G10 common moderate known,IPW,Wald joint,1000,783,1000,0.07681588239089897\n",
+      "G10 common moderate known,IPW,Wild score-t,1000,933,1000,0.11183783898975777\n",
+      "G10 rare sparse known,AIPW,Bonferroni t,1000,989,1000,0.4385146714716349\n",
+      "G10 rare sparse known,AIPW,Ellipsoid chi-square,1000,923,1000,0.26841223075271897\n",
+      "G10 rare sparse known,AIPW,Ellipsoid t-inflated,1000,953,1000,0.3097968407426617\n",
+      "G10 rare sparse known,AIPW,Gaussian max,1000,812,1000,0.18517697563542293\n",
+      "G10 rare sparse known,AIPW,Hotelling F,1000,997,1000,0.5438759077927916\n",
+      "G10 rare sparse known,AIPW,Multivariate max-t,1000,879,1000,0.21936255586979655\n",
+      "G10 rare sparse known,AIPW,Wald joint,1000,736,1000,0.1581127235413558\n",
+      "G10 rare sparse known,AIPW,Wild score-t,1000,883,1000,0.21605138317235575\n",
+      "G10 rare sparse known,Complete data oracle,Ellipsoid chi-square,1000,969,1000,0.1675368494853884\n",
+      "G10 rare sparse known,Complete data oracle,Gaussian max,1000,875,1000,0.11693003185366359\n",
+      "G10 rare sparse known,Complete data oracle,Wald joint,1000,798,1000,0.09869038937378832\n",
+      "G10 rare sparse known,IPW,Bonferroni t,1000,740,1000,0.5076238708996131\n",
+      "G10 rare sparse known,IPW,Ellipsoid chi-square,1000,736,1000,0.3107135620211713\n",
+      "G10 rare sparse known,IPW,Ellipsoid t-inflated,1000,739,1000,0.3586203192757559\n",
+      "G10 rare sparse known,IPW,Gaussian max,1000,714,1000,0.21123471354720078\n",
+      "G10 rare sparse known,IPW,Hotelling F,1000,740,1000,0.6295898668026123\n",
+      "G10 rare sparse known,IPW,Multivariate max-t,1000,728,1000,0.24950927537396145\n",
+      "G10 rare sparse known,IPW,Wald joint,1000,695,1000,0.18303103176271973\n",
+      "G10 rare sparse known,IPW,Wild score-t,1000,728,1000,0.23978093636405587\n",
+      "G30 common moderate estimated,AIPW,Bonferroni t,1000,1000,1000,0.12718640595896766\n",
+      "G30 common moderate estimated,AIPW,Ellipsoid chi-square,1000,990,1000,0.10611103949555356\n",
+      "G30 common moderate estimated,AIPW,Ellipsoid t-inflated,1000,995,1000,0.11072726083012625\n",
+      "G30 common moderate estimated,AIPW,Gaussian max,1000,916,1000,0.07394655063412879\n",
+      "G30 common moderate estimated,AIPW,Hotelling F,1000,999,1000,0.1239158973140674\n",
+      "G30 common moderate estimated,AIPW,Multivariate max-t,1000,939,1000,0.07786078601663513\n",
+      "G30 common moderate estimated,AIPW,Wald joint,1000,844,1000,0.06250648640487255\n",
+      "G30 common moderate estimated,AIPW,Wild score-t,1000,942,1000,0.0783228317284551\n",
+      "G30 common moderate estimated,Complete data oracle,Ellipsoid chi-square,1000,992,1000,0.07792545015401174\n",
+      "G30 common moderate estimated,Complete data oracle,Gaussian max,1000,933,1000,0.05449433633379761\n",
+      "G30 common moderate estimated,Complete data oracle,Wald joint,1000,854,1000,0.04590329256787098\n",
+      "G30 common moderate estimated,IPW,Bonferroni t,1000,1000,1000,0.1546263030478588\n",
+      "G30 common moderate estimated,IPW,Ellipsoid chi-square,1000,994,1000,0.1290040207210204\n",
+      "G30 common moderate estimated,IPW,Ellipsoid t-inflated,1000,997,1000,0.13461617112053645\n",
+      "G30 common moderate estimated,IPW,Gaussian max,1000,951,1000,0.08926358732719573\n",
+      "G30 common moderate estimated,IPW,Hotelling F,1000,1000,1000,0.15065019681988548\n",
+      "G30 common moderate estimated,IPW,Multivariate max-t,1000,969,1000,0.0940507989167226\n",
+      "G30 common moderate estimated,IPW,Wald joint,1000,904,1000,0.075991980718559\n",
+      "G30 common moderate estimated,IPW,Wild score-t,1000,970,1000,0.09435416347829362\n",
+      "G30 common moderate known,AIPW,Bonferroni t,1000,999,1000,0.12081296187960179\n",
+      "G30 common moderate known,AIPW,Ellipsoid chi-square,1000,993,1000,0.10079370411423554\n",
+      "G30 common moderate known,AIPW,Ellipsoid t-inflated,1000,997,1000,0.10517860176046244\n",
+      "G30 common moderate known,AIPW,Gaussian max,1000,938,1000,0.07038847510632365\n",
+      "G30 common moderate known,AIPW,Hotelling F,1000,999,1000,0.11770634185001531\n",
+      "G30 common moderate known,AIPW,Multivariate max-t,1000,948,1000,0.07404695283798128\n",
+      "G30 common moderate known,AIPW,Wald joint,1000,871,1000,0.05937422087149768\n",
+      "G30 common moderate known,AIPW,Wild score-t,1000,952,1000,0.0746772428854446\n",
+      "G30 common moderate known,Complete data oracle,Ellipsoid chi-square,1000,993,1000,0.07729891377536913\n",
+      "G30 common moderate known,Complete data oracle,Gaussian max,1000,933,1000,0.0541062577003483\n",
+      "G30 common moderate known,Complete data oracle,Wald joint,1000,856,1000,0.045534220812284004\n",
+      "G30 common moderate known,IPW,Bonferroni t,1000,995,1000,0.13985698396731755\n",
+      "G30 common moderate known,IPW,Ellipsoid chi-square,1000,989,1000,0.11668204504711588\n",
+      "G30 common moderate known,IPW,Ellipsoid t-inflated,1000,992,1000,0.12175814408703377\n",
+      "G30 common moderate known,IPW,Gaussian max,1000,929,1000,0.08114610405251654\n",
+      "G30 common moderate known,IPW,Hotelling F,1000,994,1000,0.13626066035343734\n",
+      "G30 common moderate known,IPW,Multivariate max-t,1000,945,1000,0.08540802773955021\n",
+      "G30 common moderate known,IPW,Wald joint,1000,866,1000,0.068733514411909\n",
+      "G30 common moderate known,IPW,Wild score-t,1000,946,1000,0.08598806459445826\n",
+      "G30 rare moderate known,AIPW,Bonferroni t,1000,990,1000,0.20711410453358778\n",
+      "G30 rare moderate known,AIPW,Ellipsoid chi-square,1000,968,1000,0.17279435455814277\n",
+      "G30 rare moderate known,AIPW,Ellipsoid t-inflated,1000,972,1000,0.18031154588712267\n",
+      "G30 rare moderate known,AIPW,Gaussian max,1000,901,1000,0.12080426549822529\n",
+      "G30 rare moderate known,AIPW,Hotelling F,1000,987,1000,0.20178831154297203\n",
+      "G30 rare moderate known,AIPW,Multivariate max-t,1000,920,1000,0.12705500754950208\n",
+      "G30 rare moderate known,AIPW,Wald joint,1000,836,1000,0.10178741086105249\n",
+      "G30 rare moderate known,AIPW,Wild score-t,1000,917,1000,0.12671309630037766\n",
+      "G30 rare moderate known,Complete data oracle,Ellipsoid chi-square,1000,982,1000,0.1527680642473156\n",
+      "G30 rare moderate known,Complete data oracle,Gaussian max,1000,918,1000,0.1070717525764188\n",
+      "G30 rare moderate known,Complete data oracle,Wald joint,1000,850,1000,0.08999058888093983\n",
+      "G30 rare moderate known,IPW,Bonferroni t,1000,975,1000,0.23063143946741732\n",
+      "G30 rare moderate known,IPW,Ellipsoid chi-square,1000,950,1000,0.19241476003448604\n",
+      "G30 rare moderate known,IPW,Ellipsoid t-inflated,1000,957,1000,0.20078551132087885\n",
+      "G30 rare moderate known,IPW,Gaussian max,1000,893,1000,0.13360995846983162\n",
+      "G30 rare moderate known,IPW,Hotelling F,1000,970,1000,0.22470091481050292\n",
+      "G30 rare moderate known,IPW,Multivariate max-t,1000,906,1000,0.1405492064818606\n",
+      "G30 rare moderate known,IPW,Wald joint,1000,822,1000,0.11334513957613619\n",
+      "G30 rare moderate known,IPW,Wild score-t,1000,901,1000,0.13848601012863332\n",
+      "G30 rare sparse known,AIPW,Bonferroni t,1000,965,1000,0.28263882526471445\n",
+      "G30 rare sparse known,AIPW,Ellipsoid chi-square,1000,933,1000,0.23580428524976618\n",
+      "G30 rare sparse known,AIPW,Ellipsoid t-inflated,1000,946,1000,0.24606264081322526\n",
+      "G30 rare sparse known,AIPW,Gaussian max,1000,834,1000,0.16351852037116948\n",
+      "G30 rare sparse known,AIPW,Hotelling F,1000,963,1000,0.27537096739544714\n",
+      "G30 rare sparse known,AIPW,Multivariate max-t,1000,853,1000,0.17205814103782824\n",
+      "G30 rare sparse known,AIPW,Wald joint,1000,743,1000,0.1389044666817427\n",
+      "G30 rare sparse known,AIPW,Wild score-t,1000,844,1000,0.16512564843534586\n",
+      "G30 rare sparse known,Complete data oracle,Ellipsoid chi-square,1000,984,1000,0.15402703862235445\n",
+      "G30 rare sparse known,Complete data oracle,Gaussian max,1000,904,1000,0.10767879430016448\n",
+      "G30 rare sparse known,Complete data oracle,Wald joint,1000,826,1000,0.09073220883897205\n",
+      "G30 rare sparse known,IPW,Bonferroni t,1000,783,1000,0.3366295110242571\n",
+      "G30 rare sparse known,IPW,Ellipsoid chi-square,1000,781,1000,0.28084846859488816\n",
+      "G30 rare sparse known,IPW,Ellipsoid t-inflated,1000,781,1000,0.29306641216299467\n",
+      "G30 rare sparse known,IPW,Gaussian max,1000,763,1000,0.1917827295126794\n",
+      "G30 rare sparse known,IPW,Hotelling F,1000,783,1000,0.327973320784173\n",
+      "G30 rare sparse known,IPW,Multivariate max-t,1000,769,1000,0.2017712323683246\n",
+      "G30 rare sparse known,IPW,Wald joint,1000,745,1000,0.165438497893438\n",
+      "G30 rare sparse known,IPW,Wild score-t,1000,764,1000,0.18931755335250766\n"
+    ),
+    Archived_width_matched_t_budget=paste0(
+      "design,estimator,method,n,covered,coverage,scale,mean_halfwidth,calibration_target_halfwidth\n",
+      "G10 common moderate known,AIPW,Gaussian max,1000,976,0.976,1.665359604646673,0.13126324964169603,0.13156540928926047\n",
+      "G10 common moderate known,AIPW,Multivariate max-t,1000,976,0.976,1.403979358496895,0.1310509845933566,0.13156540928926047\n",
+      "G10 common moderate known,AIPW,Wild score-t,1000,973,0.973,1.338560000842439,0.1310280607138494,0.13156540928926047\n",
+      "G10 common moderate known,AIPW,Ellipsoid chi-square,1000,972,0.972,1.1541830261381396,0.1313156021592143,0.13156540928926047\n",
+      "G10 common moderate known,AIPW,Ellipsoid t-inflated,1000,972,0.972,1.0,0.13131560215921428,0.13156540928926047\n",
+      "G10 common moderate known,AIPW,Hotelling F,1000,972,0.972,0.5696094206487441,0.1313156021592143,0.13156540928926047\n",
+      "G10 common moderate known,IPW,Gaussian max,1000,963,0.963,1.461630720932638,0.1316352303277419,0.13156540928926047\n",
+      "G10 common moderate known,IPW,Multivariate max-t,1000,964,0.964,1.2310248196250415,0.13102589375203716,0.13156540928926047\n",
+      "G10 common moderate known,IPW,Wild score-t,1000,963,0.963,1.1768289284516322,0.1316140042186628,0.13156540928926047\n",
+      "G10 common moderate known,IPW,Ellipsoid chi-square,1000,960,0.96,1.0102128419624175,0.13173445849865584,0.13156540928926047\n",
+      "G10 common moderate known,IPW,Ellipsoid t-inflated,1000,960,0.96,0.8752622583114554,0.13173445849865584,0.13156540928926047\n",
+      "G10 common moderate known,IPW,Hotelling F,1000,960,0.96,0.4985576278724994,0.1317344584986558,0.13156540928926047\n",
+      "G10 rare sparse known,AIPW,Gaussian max,1000,961,0.961,1.6703230101651931,0.3093053633566462,0.3046542420497544\n",
+      "G10 rare sparse known,AIPW,Multivariate max-t,1000,963,0.963,1.412697559255357,0.30989294726927846,0.3046542420497544\n",
+      "G10 rare sparse known,AIPW,Wild score-t,1000,969,0.969,1.4293363668464076,0.30881009907571605,0.3046542420497544\n",
+      "G10 rare sparse known,AIPW,Ellipsoid chi-square,1000,953,0.953,1.1541830261381394,0.3097968407426617,0.3046542420497544\n",
+      "G10 rare sparse known,AIPW,Ellipsoid t-inflated,1000,953,0.953,1.0,0.3097968407426617,0.3046542420497544\n",
+      "G10 rare sparse known,AIPW,Hotelling F,1000,953,0.953,0.569609420648744,0.3097968407426617,0.3046542420497544\n",
+      "G10 rare sparse known,IPW,Gaussian max,1000,736,0.736,1.4814453906112857,0.3129326927215959,0.3046542420497544\n",
+      "G10 rare sparse known,IPW,Multivariate max-t,1000,737,0.737,1.2541177400464494,0.31291400855261975,0.3046542420497544\n",
+      "G10 rare sparse known,IPW,Wild score-t,1000,738,0.738,1.3000484720960506,0.31172683995785117,0.3046542420497544\n",
+      "G10 rare sparse known,IPW,Ellipsoid chi-square,1000,737,0.737,1.006598391008932,0.31276377159516505,0.3046542420497544\n",
+      "G10 rare sparse known,IPW,Ellipsoid t-inflated,1000,737,0.737,0.8721306484440158,0.31276377159516494,0.3046542420497544\n",
+      "G10 rare sparse known,IPW,Hotelling F,1000,737,0.737,0.4967738333902093,0.312763771595165,0.3046542420497544\n",
+      "G30 common moderate estimated,AIPW,Gaussian max,1000,995,0.995,1.494687515470918,0.11052698604497041,0.11072077141126797\n",
+      "G30 common moderate estimated,AIPW,Multivariate max-t,1000,997,0.997,1.4208151333339092,0.11062578306570842,0.11072077141126797\n",
+      "G30 common moderate estimated,AIPW,Wild score-t,1000,996,0.996,1.4122029259554785,0.11060773213604287,0.11072077141126797\n",
+      "G30 common moderate estimated,AIPW,Ellipsoid chi-square,1000,995,0.995,1.0435036859172993,0.11072726083012625,0.11072077141126797\n",
+      "G30 common moderate estimated,AIPW,Ellipsoid t-inflated,1000,995,0.995,1.0,0.11072726083012625,0.11072077141126797\n",
+      "G30 common moderate estimated,AIPW,Hotelling F,1000,995,0.995,0.8935678410130521,0.11072726083012627,0.11072077141126797\n",
+      "G30 common moderate estimated,IPW,Gaussian max,1000,990,0.99,1.2386477230391981,0.11056613919314162,0.11072077141126797\n",
+      "G30 common moderate estimated,IPW,Multivariate max-t,1000,989,0.989,1.1764794284134912,0.11064883015137798,0.11072077141126797\n",
+      "G30 common moderate estimated,IPW,Wild score-t,1000,990,0.99,1.1809572337441887,0.1114282318935726,0.11072077141126797\n",
+      "G30 common moderate estimated,IPW,Ellipsoid chi-square,1000,988,0.988,0.8601810911913983,0.11096681931188508,0.11072077141126797\n",
+      "G30 common moderate estimated,IPW,Ellipsoid t-inflated,1000,988,0.988,0.8243201272789469,0.1109668193118851,0.11072077141126797\n",
+      "G30 common moderate estimated,IPW,Hotelling F,1000,988,0.988,0.7365859564362527,0.11096681931188508,0.11072077141126797\n",
+      "G30 common moderate known,AIPW,Gaussian max,1000,998,0.998,1.4920494073057262,0.10502308256354405,0.1058939299159913\n",
+      "G30 common moderate known,AIPW,Multivariate max-t,1000,998,0.998,1.4182698098322273,0.10501855772017961,0.1058939299159913\n",
+      "G30 common moderate known,AIPW,Wild score-t,1000,996,0.996,1.411321490828642,0.10539359776005827,0.1058939299159913\n",
+      "G30 common moderate known,AIPW,Ellipsoid chi-square,1000,997,0.997,1.0435036859172993,0.10517860176046244,0.1058939299159913\n",
+      "G30 common moderate known,AIPW,Ellipsoid t-inflated,1000,997,0.997,1.0,0.10517860176046244,0.1058939299159913\n",
+      "G30 common moderate known,AIPW,Hotelling F,1000,997,0.997,0.893567841013052,0.10517860176046243,0.1058939299159913\n",
+      "G30 common moderate known,IPW,Gaussian max,1000,981,0.981,1.3024886137232523,0.10569187657640505,0.1058939299159913\n",
+      "G30 common moderate known,IPW,Multivariate max-t,1000,979,0.979,1.2367213446743779,0.10562593091204309,0.1058939299159913\n",
+      "G30 common moderate known,IPW,Wild score-t,1000,980,0.98,1.2305663715837534,0.10581402064751193,0.1058939299159913\n",
+      "G30 common moderate known,IPW,Ellipsoid chi-square,1000,980,0.98,0.9066812251706936,0.10579341955874108,0.1058939299159913\n",
+      "G30 common moderate known,IPW,Ellipsoid t-inflated,1000,980,0.98,0.8688816699038961,0.10579341955874111,0.1058939299159913\n",
+      "G30 common moderate known,IPW,Hotelling F,1000,980,0.98,0.7764047178718396,0.10579341955874108,0.1058939299159913\n",
+      "G30 rare moderate known,AIPW,Gaussian max,1000,978,0.978,1.4939435785419952,0.18047475670155597,0.18298198103292207\n",
+      "G30 rare moderate known,AIPW,Multivariate max-t,1000,978,0.978,1.4239239966949946,0.18091667414999976,0.18298198103292207\n",
+      "G30 rare moderate known,AIPW,Wild score-t,1000,976,0.976,1.4251591947810558,0.1805863342916606,0.18298198103292207\n",
+      "G30 rare moderate known,AIPW,Ellipsoid chi-square,1000,972,0.972,1.0435036859172993,0.18031154588712267,0.18298198103292207\n",
+      "G30 rare moderate known,AIPW,Ellipsoid t-inflated,1000,972,0.972,1.0,0.18031154588712264,0.18298198103292207\n",
+      "G30 rare moderate known,AIPW,Hotelling F,1000,972,0.972,0.893567841013052,0.18031154588712264,0.18298198103292207\n",
+      "G30 rare moderate known,IPW,Gaussian max,1000,946,0.946,1.3559609082172726,0.18116988063362494,0.18298198103292207\n",
+      "G30 rare moderate known,IPW,Multivariate max-t,1000,946,0.946,1.2882648370010907,0.18106460057898677,0.18298198103292207\n",
+      "G30 rare moderate known,IPW,Wild score-t,1000,938,0.938,1.307557426234296,0.18107841097325242,0.18298198103292207\n",
+      "G30 rare moderate known,IPW,Ellipsoid chi-square,1000,945,0.945,0.9408322062907042,0.18103000320614193,0.18298198103292207\n",
+      "G30 rare moderate known,IPW,Ellipsoid t-inflated,1000,945,0.945,0.9016088960564227,0.18103000320614193,0.18298198103292207\n",
+      "G30 rare moderate known,IPW,Hotelling F,1000,945,0.945,0.8056487146872988,0.18103000320614193,0.18298198103292207\n",
+      "G30 rare sparse known,AIPW,Gaussian max,1000,950,0.95,1.5068376803688175,0.24639586793343426,0.24205145345581058\n",
+      "G30 rare sparse known,AIPW,Multivariate max-t,1000,951,0.951,1.42874557570658,0.24582730777209583,0.24205145345581058\n",
+      "G30 rare sparse known,AIPW,Wild score-t,1000,953,0.953,1.4988711148183358,0.24750206475538744,0.24205145345581058\n",
+      "G30 rare sparse known,AIPW,Ellipsoid chi-square,1000,946,0.946,1.0435036859172993,0.2460626408132253,0.24205145345581058\n",
+      "G30 rare sparse known,AIPW,Ellipsoid t-inflated,1000,946,0.946,1.0,0.24606264081322526,0.24205145345581058\n",
+      "G30 rare sparse known,AIPW,Hotelling F,1000,946,0.946,0.8935678410130521,0.2460626408132253,0.24205145345581058\n",
+      "G30 rare sparse known,IPW,Gaussian max,1000,781,0.781,1.3082277712023997,0.25089549278548534,0.24205145345581058\n",
+      "G30 rare sparse known,IPW,Multivariate max-t,1000,781,0.781,1.2431392742010199,0.2508297433610044,0.24205145345581058\n",
+      "G30 rare sparse known,IPW,Wild score-t,1000,780,0.78,1.3339548467957376,0.2525410678780883,0.24205145345581058\n",
+      "G30 rare sparse known,IPW,Ellipsoid chi-square,1000,781,0.781,0.8947763225281161,0.25129655991698713,0.24205145345581058\n",
+      "G30 rare sparse known,IPW,Ellipsoid t-inflated,1000,781,0.781,0.8574730828493018,0.25129655991698713,0.24205145345581058\n",
+      "G30 rare sparse known,IPW,Hotelling F,1000,781,0.781,0.7662103713684567,0.2512965599169872,0.24205145345581058\n"
+    ),
+    Archived_width_matched_other_budget=paste0(
+      "design,estimator,method,n,issued,covered,coverage,mc_lower,mc_upper,mcse,mean_halfwidth,mean_critical,calibration_scale\n",
+      "G10 rare sparse known,AIPW,Gaussian max,1000,1000,930,0.93,0.9123837665107154,0.9450284750808301,0.008068457101577721,0.2679864080063389,3.34126408841417,1.4471907594708284\n",
+      "G10 rare sparse known,AIPW,Multivariate max-t,1000,1000,929,0.929,0.9112835591132127,0.9441353517501024,0.008121514637061239,0.26849549876519213,3.3527508144124876,1.2239805362431981\n",
+      "G10 rare sparse known,AIPW,Wild score-t,1000,1000,935,0.935,0.917898930078629,0.949479690310382,0.0077958322198467015,0.2675573042422787,3.3571937376857477,1.2383966272913602\n",
+      "G10 rare sparse known,AIPW,Ellipsoid chi-square,1000,1000,923,0.923,0.9047006190217404,0.938757972216451,0.008430361795320529,0.268412230752719,3.3272357436040423,1.0\n",
+      "G10 rare sparse known,AIPW,Ellipsoid t-inflated,1000,1000,923,0.923,0.9047006190217404,0.938757972216451,0.008430361795320529,0.2684122307527189,3.3272357436040423,0.866413711996761\n",
+      "G10 rare sparse known,AIPW,Hotelling F,1000,1000,923,0.923,0.9047006190217404,0.938757972216451,0.008430361795320529,0.268412230752719,3.3272357436040423,0.4935174125326029\n",
+      "G10 rare sparse known,IPW,Gaussian max,1000,1000,732,0.732,0.7033914079662591,0.7592354937182122,0.014006284303840188,0.2711291759060598,2.940553936498854,1.2835446000000157\n",
+      "G10 rare sparse known,IPW,Multivariate max-t,1000,1000,732,0.732,0.7033914079662591,0.7592354937182122,0.014006284303840188,0.2711129876858615,2.9483039084117877,1.086584806434633\n",
+      "G10 rare sparse known,IPW,Wild score-t,1000,1000,733,0.733,0.7044208965885983,0.7602000487931145,0.013989674763910703,0.2700844085369022,2.9771803868411024,1.126379822484457\n",
+      "G10 rare sparse known,IPW,Ellipsoid chi-square,1000,1000,733,0.733,0.7044208965885983,0.7602000487931145,0.013989674763910703,0.2709828203258741,2.901784266595501,0.8721306484440159\n",
+      "G10 rare sparse known,IPW,Ellipsoid t-inflated,1000,1000,733,0.733,0.7044208965885983,0.7602000487931145,0.013989674763910703,0.27098282032587406,2.901784266595501,0.755625952464522\n",
+      "G10 rare sparse known,IPW,Hotelling F,1000,1000,733,0.733,0.7044208965885983,0.7602000487931145,0.013989674763910703,0.27098282032587406,2.901784266595501,0.4304116610104718\n"
+    ),
+    Archived_paired_vs_chi=paste0(
+      "design,method,n,gains,losses,difference,paired_mcse\n",
+      "G10 rare sparse known,Bonferroni t,1000,66,0,0.066,0.007855297938697534\n",
+      "G10 rare sparse known,Ellipsoid chi-square,1000,0,0,0.0,0.0\n",
+      "G10 rare sparse known,Ellipsoid t-inflated,1000,30,0,0.03,0.0053971408290991564\n",
+      "G10 rare sparse known,Gaussian max,1000,0,111,-0.111,0.009938701010583717\n",
+      "G10 rare sparse known,Hotelling F,1000,74,0,0.074,0.008282064512704102\n",
+      "G10 rare sparse known,Multivariate max-t,1000,0,44,-0.044,0.0064889217984273875\n",
+      "G10 rare sparse known,Wald joint,1000,0,187,-0.187,0.012336254828074164\n",
+      "G10 rare sparse known,Wild score-t,1000,0,40,-0.04,0.006199874066337029\n"
+    ),
+    Archived_point_comparison=paste0(
+      "design,estimator,n,issued,point_wald_coverage,point_t_coverage,curve_RMSE,mean_curve_bias,mean_point_se\n",
+      "G10 rare sparse known,AIPW,1000,1000,0.927,0.963,0.08548629833957418,0.005460462669674312,0.07407491790447625\n",
+      "G10 rare sparse known,Complete data oracle,1000,1000,0.914,0.952,0.052883220198236144,0.0006872558007906551,0.04616008823111068\n",
+      "G10 rare sparse known,IPW,1000,1000,0.89,0.922,0.10766687037449836,0.004204634873996023,0.0812451187056183\n"
+    ),
+    Archived_nonlinear_small_experiment=paste0(
+      "design,radius_type,n,issued,inner_covered,outer_covered,truth_region_covered,outer_finite,inner_halfwidth,outer_finite_halfwidth,mean_finite_grid_fraction\n",
+      "G10 rare sparse known,chi-square,2,2,2,2,2,0,0.24574241573872885,,0.9917355371900827\n",
+      "G10 rare sparse known,t-inflated,2,2,2,2,2,0,0.2835256129361504,,0.9917355371900827\n"
+    ),
+    Archived_independent_summary=paste0(
+      "design,reps,valid,failure_pct,unconditional_band_pct,unconditional_pointwise_all_pct,unconditional_ellipsoid_all_pct,pointwise_mid_pct,mean_half_width,ellipsoid_mean_half_width,mean_sup_critical,shape_feasible_pct,root_coverage_pct,root_evaluated,conditional_band_pct,mc_se_pp_unconditional\n",
+      "common_moderate,1200,1200,0.0,94.83333333333334,88.0,99.66666666666667,95.75,0.07981040381339763,0.11430523098602677,2.3232396572251286,100.0,98.5,1200,94.83333333333334,0.6389915376475537\n",
+      "rare_moderate,1200,1200,0.0,93.25,85.5,98.41666666666666,94.83333333333334,0.11455614825083718,0.16323701802707938,2.336272057058363,96.33333333333334,97.91666666666666,1200,93.25,0.7242452968435487\n",
+      "common_sparse,1200,1200,0.0,91.83333333333333,85.0,98.5,93.91666666666667,0.10907368328944068,0.15679800858806311,2.314871286755866,99.91666666666667,97.58333333333333,1200,91.83333333333333,0.7905547747321825\n",
+      "rare_sparse,1200,1200,0.0,87.91666666666667,81.83333333333334,96.08333333333333,94.75,0.1361408031332903,0.19592360037623216,2.3156397526716335,84.33333333333334,96.5,1200,87.91666666666667,0.9408889364535757\n",
+      "common_estimated_pi,1200,1200,0.0,94.66666666666667,87.25,99.75,94.16666666666667,0.06633593137636491,0.09490312010997895,2.32575091448745,100.0,98.58333333333333,1200,94.66666666666667,0.6486453119700634\n"
+    ),
+    Archived_clinical_reconstruction=paste0(
+      "C,kappa_initial,kappa_OR,Delta,loss_change_per1000,A_initial,A_OR,paired_SE,Wald_lower,Wald_upper,ellipsoid_lower,ellipsoid_upper\n",
+      "0.0,0.8138446047136877,0.775020972851006,-0.03882363186268167,2.800658978583196,0.021239628822442184,0.03002293397457993,0.02177397016770626,-0.08149982919183432,0.003852565466470982,-0.11127076368475403,0.03362349995939068\n",
+      "0.1,0.7817090788138099,0.7758724608091745,-0.005836618004635419,1.8945634266886324,0.022112775445176945,0.029989985045420126,0.020976612575970263,-0.04695002317118597,0.03527678716191513,-0.07563075314705295,0.06395751713778211\n",
+      "0.2,0.7520149625581818,0.7767258218242304,0.024710859266048657,0.9884678747940691,0.022985922067911706,0.029957036116260327,0.021245445940087256,-0.016929449612013932,0.06635116814411124,-0.04597774785453117,0.09539946638662848\n",
+      "0.30000000000000004,0.7244942184202893,0.7775810620833522,0.05308684366306293,0.08237232289950558,0.023859068690646468,0.029924087187100525,0.02206621698051158,0.009837853106215246,0.09633583421991063,-0.02033266220052847,0.12650634952665435\n",
+      "0.4,0.6989166600823479,0.778438187800998,0.07952152771865018,-0.8237232289950579,0.02473221531338123,0.029891138257940722,0.023115959430355375,0.034215079767065865,0.12482797567023449,0.0026092812543642707,0.15643377418293608\n",
+      "0.5,0.6750834987762698,0.7792972052190574,0.1042137064427876,-1.7298187808896208,0.02560536193611599,0.02985818932878092,0.024230526630102,0.056722746921350306,0.15170466596422488,0.02359303215286057,0.18483438073271463\n",
+      "0.6000000000000001,0.6528221665071063,0.7801581206070025,0.12733595409989618,-2.6359143327841847,0.02647850855885075,0.029825240399621117,0.02534573590535646,0.07765922456373518,0.17701268363605716,0.04300471564774824,0.2116671925520441\n",
+      "0.7000000000000001,0.6319821308256158,0.7810209402620402,0.14903880943642434,-3.5420098846787478,0.02735165518158551,0.029792291470461314,0.026452669152276856,0.09719253060300945,0.20088508826983922,0.06102454311934366,0.237053075753505\n",
+      "0.8,0.6124314864319096,0.7818856705092659,0.16945418407735635,-4.448105436573312,0.02822480180432027,0.02975934254130151,0.02757032111076938,0.11541734765804551,0.2234910204966672,0.07772122621507481,0.2611871419396379\n",
+      "0.9,0.5940541604367459,0.7827523177018185,0.18869815726507266,-5.354200988467873,0.029097948427055032,0.02972639361214171,0.028729832204720265,0.13238872086194353,0.2450075936682018,0.093107232645897,0.28428908188424834\n",
+      "1.0,0.5767476061368383,0.7836208882210352,0.20687328208419686,-6.260296540362438,0.029971095049789793,0.029693444682981907,0.029965406768228543,0.14814216403637775,0.26560440013201597,0.10717130961343349,0.30657525455496026\n"
+    ),
+    Archived_prevalence_crossovers=paste0(
+      "subset,P,observed_prevalence,c_kappa,c_loss,kappa_root_dP,loss_root_dP,B,H,positive_interior_root,agreement_precedes_loss\n",
+      "All,0.01,False,0.2961847836454392,0.5833404766785308,-21.05650076589329,-24.55094595424195,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.02,False,0.17238298190518916,0.40931498163950014,-7.2789331354420606,-12.335521808416113,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.03,False,0.12083427103880115,0.31377712303962185,-3.6506305835506083,-7.3993484569278305,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.030642504118616146,True,0.1185318928708668,0.3090909090909091,-3.517495878098122,-7.1895037220378955,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.04,False,0.0925744502059806,0.2533992253238947,-2.187615139975027,-4.926772341904811,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.05,False,0.07472936259143155,0.21178834561286003,-1.4556817885917877,-3.5144008900090062,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.06,False,0.06243752999971764,0.18137150807307875,-1.0379270362987945,-2.6325511370988632,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.07,False,0.05345578488922551,0.15816717853281767,-0.7772390775898982,-2.0453198489675186,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.08,False,0.046605725852471545,0.13988190263699485,-0.603717828399943,-1.6347140754300153,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.09,False,0.041208968368167,0.12510140995708827,-0.48242721970938235,-1.33639862251327,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.1,False,0.036847372084928644,0.11290616941083119,-0.39432936950403846,-1.11287073688671,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.11,False,0.03324916727210649,0.10267245059158751,-0.3283315643290906,-0.9410706688570537,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.12,False,0.03023006213356892,0.09396223356836049,-0.2776155821682716,-0.8061868582500508,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.13,False,0.027660667164466544,0.08645888006436628,-0.23780331261258306,-0.6983531575807411,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.14,False,0.02544746739116762,0.07992781184050413,-0.2059791843400588,-0.6107919994592451,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.15,False,0.023521195100792515,0.07419154486356672,-0.18014077240645468,-0.5387228198770517,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.16,False,0.02182944948605074,0.06911331536163702,-0.15887592724097246,-0.47869542411726146,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.17,False,0.020331857312809613,0.06458603522570387,-0.1411656477039062,-0.42816923656646366,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.18,False,0.01899680932779233,0.06052465720808415,-0.1262596921623024,-0.38523999375290013,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.19,False,0.017799204627452263,0.056860781862946436,-0.11359579559507697,-0.3484576565879199,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.2,False,0.01671885757434428,0.053538774128005416,-0.1027458585984567,-0.316702336205474,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.21,False,0.0157393508118557,0.050512918509351426,-0.0933792866056482,-0.28909803238709497,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.22,False,0.014847195138725938,0.0477453026331582,-0.08523750545010798,-0.2649515659069134,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.23,False,0.014031204553068461,0.04520422050132842,-0.07811592237074202,-0.24370863325915132,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.24,False,0.013282024804900063,0.04286295241968279,-0.07185094639244564,-0.22492170904358996,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.25,False,0.012591773196428093,0.0406988218536284,-0.06631050903572165,-0.2082262813512268,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.26,False,0.011953760162601626,0.03869245855229868,-0.06138704667659367,-0.19332303640060983,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.27,False,0.011362271759644441,0.03682721716197523,-0.05699224018317822,-0.1799643492545913,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.28,False,0.010812398063241484,0.03508871435088714,-0.05305302634604909,-0.1679439309329811,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.29,False,0.010299896555498513,0.033464457187490214,-0.04950854145917701,-0.15708881637997502,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.3,False,0.009821082451170417,0.03194354245140061,-0.0463077561459892,-0.14725310736693423,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.31,False,0.00937273996272788,0.030516411568312876,-0.043407628369887624,-0.13831304438198325,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.32,False,0.00895204998419107,0.029174649523199578,-0.04077164882937324,-0.13016309443197635,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.33,False,0.008556530755439863,0.02791081881168161,-0.03836868628164214,-0.1227128222747313,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.34,False,0.008183988867687828,0.02671832150785704,-0.036172064143945595,-0.11588437078279781,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.35,False,0.007832478566809449,0.02559128404669261,-0.03415881690685679,-0.10961041858256751,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.36,False,0.007500267759957557,0.024524460473503578,-0.03230908742832682,-0.10383251437494422,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.37,False,0.007185809471746094,0.023513150797144985,-0.030605635409617585,-0.09849971058230676,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.38,False,0.006887717757282975,0.022553131765859002,-0.02903343421637939,-0.09356743638968933,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.39,False,0.0066047472807670565,0.021640597915173056,-0.02757933835277115,-0.08899656341759928,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.4,False,0.006335775924949221,0.020772111152473335,-0.02623180778490856,-0.08475262729476096,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.41,False,0.006079789919325255,0.019944557470041684,-0.02498067827144326,-0.08080517609493959,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.42,False,0.0058358710714957835,0.01915510963771613,-0.02381696913108646,-0.07712722254713958,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.43,False,0.005603185762682828,0.018401194933172976,-0.022732721631953064,-0.07369478155122132,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.44,False,0.005380975429438518,0.017680467133693853,-0.021720862552217116,-0.07048647814784183,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.45,False,0.005168548302533093,0.01699078212699855,-0.020775088529201916,-0.06748321393822794,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.46,False,0.004965272213471332,0.016330176607070784,-0.019889767654257092,-0.0646678822023054,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.47,False,0.004770568311060223,0.01569684940911786,-0.01905985543576769,-0.06202512375650477,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.48,False,0.004583905556481938,0.015089145109958485,-0.01828082278177561,-0.059541117026478775,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.49,False,0.004404795886617648,0.014505539579411133,-0.01754859407689029,-0.05720339696247007,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.5,False,0.004232789952859045,0.013944627217160447,-0.016859493768296083,-0.055000698355739494,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.51,False,0.0040674733570747424,0.013405109650090456,-0.016210200150317048,-0.05292281986938579,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.52,False,0.003908463318351813,0.012885785698761138,-0.015597705259779292,-0.05096050571188599,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.53,False,0.0037554057140722205,0.012385542449822859,-0.015019279975892951,-0.049105342384771156,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.54,False,0.0036079724471798696,0.011903347294716114,-0.014472443566828747,-0.04734966834902371,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.55,False,0.003465859098442838,0.01143824081480082,-0.01395493704708113,-0.045686494795407866,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.56,False,0.0033287828283559157,0.010989330409753967,-0.013464699810217366,-0.04410943598579231,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.57,False,0.003196480498253758,0.010555784580197831,-0.01299984908477373,-0.04261264786656177,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.58,False,0.0030687069843715067,0.010136827787505517,-0.012558661830113201,-0.04119077385021335,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.59,False,0.0029452336621252615,0.009731735823930662,-0.012139558746592583,-0.03983889682424095,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.6,False,0.0028258470408937006,0.009339831634913602,-0.011741090122479887,-0.03855249658310446,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.61,False,0.00271034753215025,0.008960481542867067,-0.011361923280391834,-0.037327411994060554,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.62,False,0.0025985483359930697,0.008593091828138163,-0.011000831419943027,-0.03615980730463221,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.63,False,0.0024902744330060605,0.008237105628343856,-0.010656683681914959,-0.03504614208155883,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.64,False,0.002385361670006661,0.007892000122021226,-0.010328436283463213,-0.033983144340691156,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.65,False,0.002283655929635523,0.007557283966635139,-0.01001512459442006,-0.03296778648651771,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.66,False,0.0021850123749528765,0.007232494964539865,-0.009715856042220052,-0.03199726373051592,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.67,False,0.002089294761254693,0.006917197933577769,-0.009429803747875564,-0.0310689747007032,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.68,False,0.0019963748082321283,0.006610982761684732,-0.00915620080816721,-0.030180503991771326,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.69,False,0.001906131626390099,0.0063134626272150956,-0.00889433515013078,-0.029329606436979214,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.7,False,0.0018184511923319724,0.006024272368746945,-0.008643544893300376,-0.028514192910352846,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.71,False,0.001733225868121385,0.00574306698992217,-0.008403214163241671,-0.027732317491362003,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.72,False,0.001650353960461157,0.005469520286449261,-0.008172769306876722,-0.026982165844669555,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.73,False,0.001569739315893433,0.005203323583780434,-0.007951675466126695,-0.02626204468525068,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.74,False,0.0014912909486331763,0.004944184575192957,-0.007739433471620067,-0.025570372214549802,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.75,False,0.0014149226980064774,0.004691826251079476,-0.007535577022747432,-0.024905669426715515,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.76,False,0.0013405529127821457,0.004445985911202141,-0.007339670124288253,-0.02426655219561148,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.77,False,0.0012681041599652196,0.004206414252506317,-0.007151304753273285,-0.023651724063481813,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.78,False,0.0011975029558690482,0.003972874525835335,-0.006970098732749028,-0.023059969661056553,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.79,False,0.0011286795175025,0.0037451417555500023,-0.0067956937917376175,-0.022490148696689808,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.8,False,0.0010615675325041595,0.0035230020166456826,-0.006627753792988081,-0.02194119045897746,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.81,False,0.0009961039460290944,0.0033062517644844563,-0.006465963112136451,-0.02141208878332879,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.82,False,0.0009322287631485096,0.003094697212728082,-0.006310025153669837,-0.020901897438276522,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.83,False,0.0008698848654606716,0.002888153755475667,-0.0061596609906556625,-0.020409725891994315,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.84,False,0.0008090178407348221,0.002686445429984198,-0.006014608116578831,-0.019934735423630317,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.85,False,0.0007495758245201308,0.0024894044166852555,-0.005874619298850397,-0.01947613554772897,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.86,False,0.0006915093527506053,0.0022968705735119995,-0.0057394615246317586,-0.01903318072326025,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.87,False,0.0006347712244655452,0.002108691001820597,-0.005608915030575912,-0.018605167321657273,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.88,False,0.0005793163738447788,0.0019247196414332117,-0.005482772408937256,-0.018191430830824744,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.89,False,0.0005251017508295551,0.0017448168925484344,-0.005360837783256701,-0.017791343274360695,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.9,False,0.00047208620966447245,0.0015688492624622297,-0.0052429260475013026,-0.017404310827265575,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.91,False,0.0004202304047539772,0.001396689035220533,-0.005128862163136723,-0.017029771611226232,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.92,False,0.00036949669327945964,0.0012282139624854816,-0.00501848050914559,-0.01666719365418258,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.93,False,0.0003198490440704102,0.0010633069740427995,-0.004911624280482607,-0.016316073000334136,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.94,False,0.0002712529522660145,0.0009018559065096968,-0.004808144930884774,-0.01597593195804237,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.95,False,0.00022367535934242789,0.000743753248922123,-0.00470790165633791,-0.015646317474249265,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.96,False,0.00017708457811622296,0.0005888959039887367,-0.004610760915844173,-0.015326799625078165,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.97,False,0.0001314502223664673,0.00043718496389744485,-0.00451659598644354,-0.015016970213222904,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.98,False,8.67431407469682e-05,0.000288525499650065,-0.004425286549719463,-0.014716441463577368,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "All,0.99,False,4.293535468663811e-05,0.00014282636298222544,-0.0043367183072682836,-0.014424844809319453,0.0008598130157964371,0.20141188424230463,True,True\n",
+      "Exact two days,0.01,False,0.31505133490477644,0.5914102496898532,-21.79737285651463,-24.408501641579658,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.02,False,0.18544133803009627,0.41738896932416825,-7.706777968352238,-12.406909061769223,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.03,False,0.13060393330709089,0.32099066825690953,-3.90194315848137,-7.489885194120009,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.03084000681547112,True,0.12740381394814806,0.31481481481481477,-3.719510560183132,-7.216941454847464,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.04,False,0.10031997720000517,0.25975012662502106,-2.3504135253800937,-5.007291623523608,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.05,False,0.08111529114973602,0.2174000349547633,-1.5691705408722014,-3.5818370475038104,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.06,False,0.067850096266127,0.18636781286284435,-1.1213911472128422,-2.68856119133979,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.07,False,0.05813802550028964,0.16265127009758698,-0.8411366434902814,-2.092101911416725,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.08,False,0.05072011445286337,0.14393623533862263,-0.6541791364504321,-1.6741656996625984,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.09,False,0.04486934924468129,0.128791492246716,-0.523273391245911,-1.3700151864661796,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.1,False,0.040136552734509966,0.11628434299535165,-0.42806233187888737,-1.1418032729943448,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.11,False,0.03622923595723914,0.10578094140723225,-0.35665657220831287,-0.9662036143231046,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.12,False,0.03294875583480445,0.09683547382063394,-0.30173423602029253,-0.8282042124106748,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.13,False,0.03015547169487028,0.089125247575681,-0.25858637684995717,-0.717789016978378,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.14,False,0.027748352891531162,0.08241093289766509,-0.224072938565932,-0.6280678657525052,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.15,False,0.025652497205754667,0.07651127652385556,-0.19603487523814445,-0.5541749104983974,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.16,False,0.02381119716627075,0.07128649299844114,-0.17294809565312297,-0.49259470918470494,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.17,False,0.022180731662674202,0.06662704730817502,-0.1537118838099408,-0.440736242914027,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.18,False,0.020726849803975433,0.0624458918921862,-0.13751522697275664,-0.39665584334671816,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.19,False,0.019422338513168564,0.05867297754820557,-0.12374991085021735,-0.35887237981698067,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.2,False,0.01824530320093865,0.055251297337092165,-0.11195257570027792,-0.3262411967478775,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.21,False,0.01717792899391005,0.052133986208298747,-0.10176520644599299,-0.29786638752460315,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.22,False,0.016205572790503307,0.049282161658697525,-0.09290764685917836,-0.2730386375346359,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.23,False,0.015316087460497929,0.04666329356048557,-0.08515813057820612,-0.2511904607259938,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.24,False,0.014499311771467134,0.04424995780348002,-0.07833926386853579,-0.23186348156727116,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.25,False,0.013746680489086442,0.04201887230468803,-0.0723077827446262,-0.21468419559962854,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.26,False,0.01305092286742797,0.039950143467366035,-0.06694696611089612,-0.19934578744440182,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.27,False,0.012405827002757882,0.038026671370743496,-0.06216094601286416,-0.18559433604873146,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.28,False,0.011806053854957097,0.036233676004757354,-0.05787039160382416,-0.17321823773779574,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.29,False,0.011246989137740106,0.03455831675417226,-0.05400920045204305,-0.16204001698538398,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.3,False,0.01072462437699524,0.03298938439930954,-0.050521937185559994,-0.15190992817268636,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.31,False,0.0102354606485983,0.03151705000661328,-0.04736183260359653,-0.14270091428468404,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.32,False,0.009776430105891522,0.030132658815857756,-0.04448920735421021,-0.13430460334809222,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.33,False,0.009344831575894266,0.02882855998994295,-0.04187022025650129,-0.12662810546743197,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.34,False,0.008938277366968835,0.027597965152544243,-0.03947586704402838,-0.11959143258459537,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.35,False,0.008554649075161132,0.02643483019020046,-0.03728117386532738,-0.11312540634292628,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.36,False,0.008192060661870688,0.025333755974262812,-0.035264543420064756,-0.10716995131293107,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.37,False,0.007848827444331744,0.02428990456127847,-0.03340722158764843,-0.10167269454175226,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.38,False,0.007523439922920342,0.023298928127666214,-0.031692859824476026,-0.09658781016879484,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.39,False,0.007214541587406857,0.02235690843681261,-0.030107154170199393,-0.09187506129449595,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.4,False,0.0069209100138704184,0.021460305061340064,-0.028637545910209693,-0.08749900153339285,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.41,False,0.006641440696779137,0.020605910917967152,-0.027272972146549418,-0.08342830654488613,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.42,False,0.00637513316538579,0.019790813937782682,-0.0260036569889548,-0.07963521191076663,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.43,False,0.006121079016567051,0.019012363906459807,-0.02482093597813135,-0.07609503845429683,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.44,False,0.005878451562417991,0.01826814367875072,-0.023717107831356724,-0.07278578979416897,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.45,False,0.005646496843996435,0.017555944108538026,-0.022685308757119896,-0.06968780983836734,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.46,False,0.005424525805413194,0.016873742146699736,-0.021719405495972625,-0.06678349022812569,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.47,False,0.005211907457150135,0.016219681649424493,-0.020813903965508786,-0.06405701957694027,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.48,False,0.005008062885733072,0.0155920565135552,-0.01996387096100006,-0.06149416781744111,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.49,False,0.0048124599899925635,0.014989295816298957,-0.01916486682207797,-0.059082100148981354,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.5,False,0.004624608843131166,0.014409950686779091,-0.0184128873447168,-0.05680921603193474,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.51,False,0.004444057595481138,0.013852682678445636,-0.017704313515683016,-0.05466500944800291,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.52,False,0.00427038884581492,0.013316253445910562,-0.01703586788830312,-0.05263994727594085,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.53,False,0.004103216419864307,0.01279951555861704,-0.016404576615319404,-0.05072536314765862,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.54,False,0.003942182503714388,0.012301404307916292,-0.015807736315707716,-0.04891336457314602,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.55,False,0.0037869550872864453,0.01182093038443955,-0.015242885084659883,-0.04719675147186175,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.56,False,0.003637225679469145,0.011357173319786282,-0.014707777065039592,-0.045568944537218416,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.57,False,0.0034927072618086345,0.010909275601046577,-0.01420036008891042,-0.044023922100803706,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.58,False,0.003353132452195842,0.010476437378979127,-0.013718755972717052,-0.042556164362986273,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.59,False,0.00321825185383162,0.01005791170113898,-0.01326124311218243,-0.04116060402377458,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.6,False,0.003087832568020837,0.009653000210188825,-0.012826241075219614,-0.0398325824880455,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.61,False,0.002961656852138152,0.009261049255279765,-0.012412296934965681,-0.03856781093724695,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.62,False,0.0028395209064975965,0.008881446370954693,-0.012018073121897961,-0.03736233565922985,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.63,False,0.002721233775908647,0.008513617083678036,-0.011642336605085804,-0.03621250711210013,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.64,False,0.002606616353465794,0.008157022010969696,-0.011283949238939404,-0.035114952269454214,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.65,False,0.0024955004756403282,0.0078111542223352065,-0.010941859134138051,-0.03406654985516528,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.66,False,0.002387728099058794,0.007475536834836352,-0.01061509293040891,-0.033064408127751146,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.67,False,0.0022831505504927276,0.007149720819318672,-0.01030274886502267,-0.03210584491869957,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.68,False,0.002181627842574591,0.00683328299607369,-0.010003990544720105,-0.031188369667138147,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.69,False,0.002083028048616853,0.00652582420112239,-0.009718041340652305,-0.030309667225892636,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.7,False,0.001987226730663032,0.006226967606411936,-0.009444179336114144,-0.029467583242098257,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.71,False,0.0018941064155567728,0.0059363571790618025,-0.009181732765630498,-0.02866011093979798,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.72,False,0.0018035561143906,0.005653656266413492,-0.008930075891531967,-0.027885379152950075,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.73,False,0.001715470881201082,0.005378546295060837,-0.008688625270709453,-0.027141641475457758,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.74,False,0.001629751407221182,0.005110725573290891,-0.00845683636991602,-0.02642726641063099,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.75,False,0.0015463036473916509,0.004849908187470939,-0.008234200492915808,-0.025740728416234895,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.76,False,0.0014650384761783683,0.004595822983894455,-0.008020241987070643,-0.02508059975326295,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.77,False,0.0013858713700475125,0.004348212628463843,-0.007814515700695626,-0.02444554305703846,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.78,False,0.0013087221142204185,0.004106832737355019,-0.0076166046657818705,-0.023834304558405642,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.79,False,0.0012335145315693977,0.003871451072490265,-0.007426117983543128,-0.023245707890799154,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.8,False,0.0011601762317284224,0.0036418467962518676,-0.007242688892748468,-0.022678648426028115,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.81,False,0.001088638378681723,0.0034178097804090962,-0.007065973003003148,-0.022132088087810503,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.82,False,0.00101883547526184,0.00319913996471277,-0.006895646677074443,-0.021605050597553837,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.83,False,0.0009507051631390073,0.0029856467610421536,-0.0067314055480637,-0.021096617111696893,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.84,False,0.0008841880370180669,0.0027771484993740817,-0.006572963158729621,-0.02060592221418531,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.85,False,0.0008192274718792556,0.0025734719121891575,-0.006420049711596657,-0.020132150231422206,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.86,False,0.0007557694622068982,0.0023744516542395355,-0.0062724109196585845,-0.019674531840375535,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.87,False,0.0006937624722466068,0.0021799298548807926,-0.006129806948529699,-0.019232340943488874,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.88,False,0.0006331572964183443,0.001989755700420519,-0.005992011441821368,-0.018804891786677682,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.89,False,0.0005739069290907482,0.0018037850441614772,-0.005858810622344126,-0.018391536299039193,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.9,False,0.0005159664429923706,0.001621880042020239,-0.005730002462467519,-0.01799166163499484,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.91,False,0.00045929287559884796,0.0014439088117855236,-0.005605395917622372,-0.017604687901450207,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.92,False,0.0004038451228921983,0.00126974511424611,-0.005484810217512428,-0.017230066054224984,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.93,False,0.00034958383994012883,0.0010992680545680758,-0.005368074210122608,-0.016867275949497433,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.94,False,0.0002964713477899871,0.0009323618024368679,-0.00525502575407671,-0.016515824537344393,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.95,False,0.00024447154621434064,0.000768915329602791,-0.005145511155314359,-0.01617524418565668,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.96,False,0.00019354983188357597,0.0006088221635802469,-0.005039384644431084,-0.015845091123785935,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.97,False,0.00014367302157573992,0.0004519801563525249,-0.004936507891361206,-0.01552494399624701,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.98,False,9.480928006553602e-05,0.00029829126702632906,-0.004836749554385173,-0.01521440251767065,0.0009402366909884918,0.20143114126084963,True,True\n",
+      "Exact two days,0.99,False,4.692805236317411e-05,0.00014766135746424814,-0.004739984860714693,-0.014913086220985841,0.0009402366909884918,0.20143114126084963,True,True\n"
+    ),
+    Archived_endpoint_changes=paste0(
+      "estimand,method,P,design_pairs,valid_pairs,precision_pairs,mean_failure_change_pp,mean_rmse_change,mean_conditional_change,defined_coverage_pairs\n",
+      "DELTA,AIPW_STRATA_RAW,0.1,30,28,3,0.0,0.07855261129357868,-0.15177422742714983,28\n",
+      "DELTA,AIPW_STRATA_RAW,0.2,30,24,3,0.0,0.04734832954117157,-0.06475083683498876,24\n",
+      "DELTA,AIPW_STRATA_RAW,0.3,30,29,1,0.0,0.03157583708666819,-0.011033020593710413,29\n",
+      "DELTA,AIPW_STRATA_RAW,0.4,30,28,3,0.0,0.024395329521896762,0.02347278313637626,28\n",
+      "DELTA,AIPW_STRATA_RAW,0.5,30,29,8,0.0,0.022409964105079998,0.08602588523912147,29\n",
+      "DELTA,AIPW_STRATA_RAW,0.6,30,29,7,0.0,0.022464225755851223,0.11604589445391617,29\n",
+      "DELTA,AIPW_STRATA_RAW,0.7,30,28,7,0.0,0.024071227055649604,0.14182281902796795,28\n",
+      "DELTA,AIPW_STRATA_RAW,0.8,30,29,5,0.0,0.0240751870266126,0.11478098480062915,29\n",
+      "DELTA,AIPW_STRATA_RAW,0.9,30,22,2,0.0,0.020964351800650555,0.06115915904253486,22\n",
+      "DELTA,BAYES_PSEUDO_FORMULA_V67,0.1,30,19,5,0.0,0.046752949123704514,0.0019274647059457945,19\n",
+      "DELTA,BAYES_PSEUDO_FORMULA_V67,0.2,30,26,4,0.0,0.02755060356367118,-0.008146646040748162,26\n",
+      "DELTA,BAYES_PSEUDO_FORMULA_V67,0.3,30,24,3,0.0,0.020164837332569692,0.007419137306306699,24\n",
+      "DELTA,BAYES_PSEUDO_FORMULA_V67,0.4,30,27,3,0.0,0.01689836968495884,0.01416921691929446,27\n",
+      "DELTA,BAYES_PSEUDO_FORMULA_V67,0.5,30,28,4,0.0,0.01666547290809654,0.029636442855451212,28\n",
+      "DELTA,BAYES_PSEUDO_FORMULA_V67,0.6,30,26,5,0.0,0.016438792698049674,0.0025260392404307364,26\n",
+      "DELTA,BAYES_PSEUDO_FORMULA_V67,0.7,30,27,1,0.0,0.0172077547328238,-0.011645176233884991,27\n",
+      "DELTA,BAYES_PSEUDO_FORMULA_V67,0.8,30,26,2,0.0,0.013484944798347618,0.02302542971083301,26\n",
+      "DELTA,BAYES_PSEUDO_FORMULA_V67,0.9,30,28,1,0.0,-0.002210846532495844,0.0317635787952966,28\n",
+      "DELTA,BAYES_REGULARIZED,0.1,30,19,5,0.0,0.046752949123704514,0.0019274647059457945,19\n",
+      "DELTA,BAYES_REGULARIZED,0.2,30,26,4,0.0,0.02755060356367118,-0.008146646040748162,26\n",
+      "DELTA,BAYES_REGULARIZED,0.3,30,24,3,0.0,0.020164837332569692,0.007419137306306699,24\n",
+      "DELTA,BAYES_REGULARIZED,0.4,30,27,3,0.0,0.01689836968495884,0.01416921691929446,27\n",
+      "DELTA,BAYES_REGULARIZED,0.5,30,28,4,0.0,0.01666547290809654,0.029636442855451212,28\n",
+      "DELTA,BAYES_REGULARIZED,0.6,30,26,5,0.0,0.016438792698049674,0.0025260392404307364,26\n",
+      "DELTA,BAYES_REGULARIZED,0.7,30,27,1,0.0,0.0172077547328238,-0.011645176233884991,27\n",
+      "DELTA,BAYES_REGULARIZED,0.8,30,26,2,0.0,0.013484944798347618,0.02302542971083301,26\n",
+      "DELTA,BAYES_REGULARIZED,0.9,30,28,1,0.0,-0.002210846532495844,0.0317635787952966,28\n",
+      "DELTA,CF_RIDGE_PROJECTED,0.1,30,30,1,0.0,0.07347310559719335,-0.21013144819161758,30\n",
+      "DELTA,CF_RIDGE_PROJECTED,0.2,30,30,1,0.0,0.047454458098473457,-0.08213711259577403,30\n",
+      "DELTA,CF_RIDGE_PROJECTED,0.3,30,30,1,0.0,0.03287343225818788,-0.07434446301226737,30\n",
+      "DELTA,CF_RIDGE_PROJECTED,0.4,30,30,0,0.0,0.025024082983751673,-0.05345083652403634,30\n",
+      "DELTA,CF_RIDGE_PROJECTED,0.5,30,30,0,0.0,0.019223192820355842,0.004042325271376871,30\n",
+      "DELTA,CF_RIDGE_PROJECTED,0.6,30,30,2,0.0,0.016004588236880793,-0.0034139790367668935,30\n",
+      "DELTA,CF_RIDGE_PROJECTED,0.7,30,30,1,0.0,0.012770107119596735,0.006889061162202833,30\n",
+      "DELTA,CF_RIDGE_PROJECTED,0.8,30,30,1,0.0,0.0051766558250424515,-0.02390124570312658,30\n",
+      "DELTA,CF_RIDGE_PROJECTED,0.9,30,30,2,0.0,-0.01595578679748257,-0.0241629717999007,30\n",
+      "DELTA,CF_RIDGE_RAW,0.1,30,28,3,0.0,0.07400846328685554,-0.3234009892955473,28\n",
+      "DELTA,CF_RIDGE_RAW,0.2,30,27,6,0.0,0.05314120266749557,-0.22610560396455634,27\n",
+      "DELTA,CF_RIDGE_RAW,0.3,30,27,2,0.0,0.03879217686771031,-0.20186323644859797,27\n",
+      "DELTA,CF_RIDGE_RAW,0.4,30,27,3,0.0,0.0310793135569216,-0.06933698820288335,27\n",
+      "DELTA,CF_RIDGE_RAW,0.5,30,30,6,0.0,0.024591480049236177,-0.041287925410313786,30\n",
+      "DELTA,CF_RIDGE_RAW,0.6,30,30,7,0.0,0.019081558888741714,-0.046640334402256726,30\n",
+      "DELTA,CF_RIDGE_RAW,0.7,30,24,3,0.0,0.015356117124019918,-0.040746124627367625,24\n",
+      "DELTA,CF_RIDGE_RAW,0.8,30,21,6,0.0,0.004647825852110127,0.026694551255322285,21\n",
+      "DELTA,CF_RIDGE_RAW,0.9,30,22,5,0.0,-0.025638720558646487,-0.054438214635041456,22\n",
+      "DELTA,FUSION_REGULARIZED,0.1,30,27,7,0.0,0.06081965020449852,-0.023069891987415863,27\n",
+      "DELTA,FUSION_REGULARIZED,0.2,30,29,2,0.0,0.032309371526108945,0.05257182576324611,29\n",
+      "DELTA,FUSION_REGULARIZED,0.3,30,30,2,0.0,0.021377386307173483,0.04194412525922783,30\n",
+      "DELTA,FUSION_REGULARIZED,0.4,30,30,1,0.0,0.016175645360619682,-0.015186485836068235,30\n",
+      "DELTA,FUSION_REGULARIZED,0.5,30,30,3,0.0,0.014538460821338462,0.05213465635508836,30\n",
+      "DELTA,FUSION_REGULARIZED,0.6,30,30,3,0.0,0.013889419632078516,0.025876821589839998,30\n",
+      "DELTA,FUSION_REGULARIZED,0.7,30,30,2,0.0,0.014150405405934945,0.021233764237870604,30\n",
+      "DELTA,FUSION_REGULARIZED,0.8,30,29,2,0.0,0.01019832769078503,-0.0008695183866166527,29\n",
+      "DELTA,FUSION_REGULARIZED,0.9,30,28,4,0.0,-0.0003520171422267638,-0.013510690135205256,28\n",
+      "DELTA,FUSION_SITE_STRICT,0.1,30,15,3,0.0,0.0651019007885553,-0.08037261499158148,15\n",
+      "DELTA,FUSION_SITE_STRICT,0.2,30,20,4,0.0,0.033950879684764255,0.013146490163085856,20\n",
+      "DELTA,FUSION_SITE_STRICT,0.3,30,20,2,0.0,0.02504022642435461,-0.050441958431493995,20\n",
+      "DELTA,FUSION_SITE_STRICT,0.4,30,22,4,0.0,0.010888989248409602,-0.007421394634173139,22\n",
+      "DELTA,FUSION_SITE_STRICT,0.5,30,20,3,0.0,0.004590121916837396,0.0233141009108582,20\n",
+      "DELTA,FUSION_SITE_STRICT,0.6,30,19,1,0.0,0.004090807654113132,0.03401182684834738,19\n",
+      "DELTA,FUSION_SITE_STRICT,0.7,30,18,0,0.0,0.010557205277767233,0.024193806095868717,18\n",
+      "DELTA,FUSION_SITE_STRICT,0.8,30,18,2,0.0,-0.002150336906297463,0.009946847634358947,18\n",
+      "DELTA,FUSION_SITE_STRICT,0.9,30,18,4,0.0,0.0021567668892532583,0.031543871949642546,18\n",
+      "DELTA,HAJEK,0.1,30,28,0,0.0,0.07855261129357868,-0.16930423488011911,28\n",
+      "DELTA,HAJEK,0.2,30,22,0,0.0,0.04734832954117156,-0.05598572546233446,22\n",
+      "DELTA,HAJEK,0.3,30,24,0,0.0,0.031575837086668196,0.00952032486935153,24\n",
+      "DELTA,HAJEK,0.4,30,23,0,0.0,0.024395329521896766,-0.00018413722074865817,23\n",
+      "DELTA,HAJEK,0.5,30,22,0,0.0,0.022409964105079998,0.08085036698351977,22\n",
+      "DELTA,HAJEK,0.6,30,23,0,0.0,0.022464225755851257,0.18485786226821918,23\n",
+      "DELTA,HAJEK,0.7,30,26,0,0.0,0.024071227055649604,0.1145623559307772,26\n",
+      "DELTA,HAJEK,0.8,30,25,0,0.0,0.024075187026612637,0.07669107601062525,25\n",
+      "DELTA,HAJEK,0.9,30,21,0,0.0,0.02096435180065053,0.11735359122484404,21\n",
+      "DELTA,IPW_RAW,0.1,30,23,6,0.0,0.08093574014335249,-0.2772069529117931,23\n",
+      "DELTA,IPW_RAW,0.2,30,25,7,0.0,0.06150433655927143,-0.28218411643725816,25\n",
+      "DELTA,IPW_RAW,0.3,30,27,6,0.0,0.05018541068264421,-0.2105960229209397,27\n",
+      "DELTA,IPW_RAW,0.4,30,27,5,0.0,0.04320646884945764,-0.06671791004640931,27\n",
+      "DELTA,IPW_RAW,0.5,30,27,4,0.0,0.04001892808185114,0.032721263253445126,27\n",
+      "DELTA,IPW_RAW,0.6,30,26,5,0.0,0.03989218060230806,0.0182738250266445,26\n",
+      "DELTA,IPW_RAW,0.7,30,28,5,0.0,0.04053028440047053,0.05022751439866846,28\n",
+      "DELTA,IPW_RAW,0.8,30,30,4,0.0,0.03814455340058059,-0.0019307276964800613,30\n",
+      "DELTA,IPW_RAW,0.9,30,26,2,0.0,0.028738881549212114,0.024704782307315796,26\n",
+      "DELTA,RF_AIPW_GUARDED_PROJECTED,0.1,30,30,0,0.0,0.07344393397417108,-0.2213814481916176,30\n",
+      "DELTA,RF_AIPW_GUARDED_PROJECTED,0.2,30,30,0,0.0,0.047158423376878915,-0.10022044592910738,30\n",
+      "DELTA,RF_AIPW_GUARDED_PROJECTED,0.3,30,30,1,0.0,0.03258877767283079,-0.0694277963456007,30\n",
+      "DELTA,RF_AIPW_GUARDED_PROJECTED,0.4,30,30,0,0.0,0.024439807407204087,-0.044117503190703004,30\n",
+      "DELTA,RF_AIPW_GUARDED_PROJECTED,0.5,30,30,1,0.0,0.018610216789692727,0.011958991938043543,30\n",
+      "DELTA,RF_AIPW_GUARDED_PROJECTED,0.6,30,30,1,0.0,0.015706186366447186,0.0057526876298997776,30\n",
+      "DELTA,RF_AIPW_GUARDED_PROJECTED,0.7,30,30,1,0.0,0.012873044709056043,0.014639061162202838,30\n",
+      "DELTA,RF_AIPW_GUARDED_PROJECTED,0.8,30,30,2,0.0,0.00529773931461207,-0.023567912369793238,30\n",
+      "DELTA,RF_AIPW_GUARDED_PROJECTED,0.9,30,30,2,0.0,-0.015141466564255817,-0.0286629717999007,30\n",
+      "DELTA,RF_AIPW_GUARDED_RAW,0.1,30,27,3,0.0,0.07420683690349104,-0.32762604059817774,27\n",
+      "DELTA,RF_AIPW_GUARDED_RAW,0.2,30,27,4,0.0,0.05288117540805004,-0.24577837675634978,27\n",
+      "DELTA,RF_AIPW_GUARDED_RAW,0.3,30,27,1,0.0,0.038563827690267345,-0.14156550157393408,27\n",
+      "DELTA,RF_AIPW_GUARDED_RAW,0.4,30,30,2,0.0,0.030463595548592917,-0.06924269155993287,30\n",
+      "DELTA,RF_AIPW_GUARDED_RAW,0.5,30,29,6,0.0,0.02397581001265631,-0.046951936266143066,29\n",
+      "DELTA,RF_AIPW_GUARDED_RAW,0.6,30,29,6,0.0,0.018700876803440142,-0.04877067663682841,29\n",
+      "DELTA,RF_AIPW_GUARDED_RAW,0.7,30,22,4,0.0,0.01551580528456518,-0.006820494137567006,22\n",
+      "DELTA,RF_AIPW_GUARDED_RAW,0.8,30,21,1,0.0,0.00471591357990966,0.010638778409010957,21\n",
+      "DELTA,RF_AIPW_GUARDED_RAW,0.9,30,24,2,0.0,-0.024809370459758232,-0.07067688000387044,24\n",
+      "DELTA,RF_AIPW_SITE_STRICT,0.1,30,24,6,0.0,0.07584556074048603,-0.15699285486927164,24\n",
+      "DELTA,RF_AIPW_SITE_STRICT,0.2,30,21,6,0.0,0.04947533499619638,-0.009217799329473903,21\n",
+      "DELTA,RF_AIPW_SITE_STRICT,0.3,30,20,2,0.0,0.037118345941474305,-0.011199254848609359,20\n",
+      "DELTA,RF_AIPW_SITE_STRICT,0.4,30,22,1,0.0,0.016507153878656037,0.028919635727563155,22\n",
+      "DELTA,RF_AIPW_SITE_STRICT,0.5,30,20,7,0.0,0.009741278618954914,0.024420707409655806,20\n",
+      "DELTA,RF_AIPW_SITE_STRICT,0.6,30,20,6,0.0,0.007565756791040188,0.034638961677517045,20\n",
+      "DELTA,RF_AIPW_SITE_STRICT,0.7,30,17,6,0.0,0.011746905135292638,0.010548833505170656,17\n",
+      "DELTA,RF_AIPW_SITE_STRICT,0.8,30,18,3,0.0,-0.0029801974533413054,0.05775053772857589,18\n",
+      "DELTA,RF_AIPW_SITE_STRICT,0.9,30,16,3,0.0,0.006693862248422999,-0.015533545014108134,16\n",
+      "DELTA,RIDGE_FULL_PROJECTED,0.1,30,30,1,0.0,0.07301720652626348,-0.22678212290502794,30\n",
+      "DELTA,RIDGE_FULL_PROJECTED,0.2,30,30,0,0.0,0.04727729778992078,-0.09137106918238992,30\n",
+      "DELTA,RIDGE_FULL_PROJECTED,0.3,30,30,1,0.0,0.033191914279674654,-0.07030241090146751,30\n",
+      "DELTA,RIDGE_FULL_PROJECTED,0.4,30,30,0,0.0,0.02591083850743979,-0.05227173913043478,30\n",
+      "DELTA,RIDGE_FULL_PROJECTED,0.5,30,30,0,0.0,0.022410970387966578,0.0022185208117531108,30\n",
+      "DELTA,RIDGE_FULL_PROJECTED,0.6,30,30,2,0.0,0.019475421751591393,0.003760269601978098,30\n",
+      "DELTA,RIDGE_FULL_PROJECTED,0.7,30,30,0,0.0,0.01744470524912374,0.008891321458515171,30\n",
+      "DELTA,RIDGE_FULL_PROJECTED,0.8,30,30,0,0.0,0.010353686187444894,-0.010576664902961401,30\n",
+      "DELTA,RIDGE_FULL_PROJECTED,0.9,30,30,2,0.0,-0.013969018816761648,-0.05284457751653638,30\n",
+      "K1,AIPW_STRATA_RAW,0.1,30,27,1,0.0,0.05535842563986895,-0.010251289859670444,27\n",
+      "K1,AIPW_STRATA_RAW,0.2,30,29,6,0.0,0.019194930261463503,-0.01687575195308671,29\n",
+      "K1,AIPW_STRATA_RAW,0.3,30,26,5,0.0,0.005161163560093033,-0.009300470458188536,26\n",
+      "K1,AIPW_STRATA_RAW,0.4,30,28,14,0.0,-0.0009649361013680712,0.017915999433111625,28\n",
+      "K1,AIPW_STRATA_RAW,0.5,30,26,9,0.0,-0.005184405765621415,0.017554612179544793,26\n",
+      "K1,AIPW_STRATA_RAW,0.6,30,28,10,0.0,-0.00930347518332812,0.007668499532665847,28\n",
+      "K1,AIPW_STRATA_RAW,0.7,30,29,10,0.0,-0.015561716954007421,0.046645710567663194,29\n",
+      "K1,AIPW_STRATA_RAW,0.8,30,29,8,0.0,-0.028927488349055088,0.022143514984627684,29\n",
+      "K1,AIPW_STRATA_RAW,0.9,30,25,5,0.0,-0.0681327696967342,0.024089305090613397,25\n",
+      "K1,BAYES_PSEUDO_FORMULA_V67,0.1,30,16,2,0.0,0.054543399742950346,0.00893348279989225,16\n",
+      "K1,BAYES_PSEUDO_FORMULA_V67,0.2,30,23,5,0.0,0.015801629679231752,-0.02006500145402358,23\n",
+      "K1,BAYES_PSEUDO_FORMULA_V67,0.3,30,23,2,0.0,0.002336151540883691,-0.00839040527398941,23\n",
+      "K1,BAYES_PSEUDO_FORMULA_V67,0.4,30,25,7,0.0,-0.0026360730631846507,0.015342610087605024,25\n",
+      "K1,BAYES_PSEUDO_FORMULA_V67,0.5,30,25,4,0.0,-0.005802814634927763,0.02031288134037896,25\n",
+      "K1,BAYES_PSEUDO_FORMULA_V67,0.6,30,25,5,0.0,-0.009564466302743508,-0.012194655490528837,25\n",
+      "K1,BAYES_PSEUDO_FORMULA_V67,0.7,30,28,5,0.0,-0.015465588356661604,0.006309820465307695,28\n",
+      "K1,BAYES_PSEUDO_FORMULA_V67,0.8,30,25,2,0.0,-0.02730430893079294,-0.012533008814835149,25\n",
+      "K1,BAYES_PSEUDO_FORMULA_V67,0.9,30,23,2,0.0,-0.05123037946263155,-0.034739099389019625,23\n",
+      "K1,BAYES_REGULARIZED,0.1,30,16,2,0.0,0.054543399742950346,0.00893348279989225,16\n",
+      "K1,BAYES_REGULARIZED,0.2,30,23,5,0.0,0.015801629679231752,-0.02006500145402358,23\n",
+      "K1,BAYES_REGULARIZED,0.3,30,23,2,0.0,0.002336151540883691,-0.00839040527398941,23\n",
+      "K1,BAYES_REGULARIZED,0.4,30,25,7,0.0,-0.0026360730631846507,0.015342610087605024,25\n",
+      "K1,BAYES_REGULARIZED,0.5,30,25,4,0.0,-0.005802814634927763,0.02031288134037896,25\n",
+      "K1,BAYES_REGULARIZED,0.6,30,25,5,0.0,-0.009564466302743508,-0.012194655490528837,25\n",
+      "K1,BAYES_REGULARIZED,0.7,30,28,5,0.0,-0.015465588356661604,0.006309820465307695,28\n",
+      "K1,BAYES_REGULARIZED,0.8,30,25,2,0.0,-0.02730430893079294,-0.012533008814835149,25\n",
+      "K1,BAYES_REGULARIZED,0.9,30,23,2,0.0,-0.05123037946263155,-0.034739099389019625,23\n",
+      "K1,CF_RIDGE_PROJECTED,0.1,30,30,0,0.0,0.052067564807431514,-0.0012499999999999955,30\n",
+      "K1,CF_RIDGE_PROJECTED,0.2,30,30,1,0.0,0.014692991038569808,0.005092652244227032,30\n",
+      "K1,CF_RIDGE_PROJECTED,0.3,30,30,1,0.0,0.003909424467594629,-0.007668547052122099,30\n",
+      "K1,CF_RIDGE_PROJECTED,0.4,30,30,3,0.0,-0.00038062901943766784,0.021071434852645326,30\n",
+      "K1,CF_RIDGE_PROJECTED,0.5,30,30,1,0.0,-0.003841372894240569,0.008285945534183966,30\n",
+      "K1,CF_RIDGE_PROJECTED,0.6,30,30,4,0.0,-0.00786391670496528,0.01913429176858696,30\n",
+      "K1,CF_RIDGE_PROJECTED,0.7,30,30,1,0.0,-0.014180987939572188,0.042863419436510834,30\n",
+      "K1,CF_RIDGE_PROJECTED,0.8,30,30,3,0.0,-0.028608909835395938,0.009261933164689935,30\n",
+      "K1,CF_RIDGE_PROJECTED,0.9,30,30,3,0.0,-0.06635794180767646,-0.012797447951952094,30\n",
+      "K1,CF_RIDGE_RAW,0.1,30,29,1,0.0,0.05206756480743151,-0.002847162035440634,29\n",
+      "K1,CF_RIDGE_RAW,0.2,30,30,9,0.0,0.014692991038569808,-0.006558984562413568,30\n",
+      "K1,CF_RIDGE_RAW,0.3,30,30,6,0.0,0.003909424467594629,-0.009028709636889032,30\n",
+      "K1,CF_RIDGE_RAW,0.4,30,30,14,0.0,-0.00038062901943766784,0.014976207509465888,30\n",
+      "K1,CF_RIDGE_RAW,0.5,30,30,12,0.0,-0.003841372894240569,0.008663633346191761,30\n",
+      "K1,CF_RIDGE_RAW,0.6,30,29,12,0.0,-0.00786391670496528,0.001282260122020959,29\n",
+      "K1,CF_RIDGE_RAW,0.7,30,29,12,0.0,-0.014180987939572188,0.026660461079968893,29\n",
+      "K1,CF_RIDGE_RAW,0.8,30,29,9,0.0,-0.028608909835395973,0.002993329838053009,29\n",
+      "K1,CF_RIDGE_RAW,0.9,30,29,6,0.0,-0.06635794180767646,0.008223573074628487,29\n",
+      "K1,FUSION_REGULARIZED,0.1,30,27,6,0.0,0.054840211531077876,-0.06318314443798792,27\n",
+      "K1,FUSION_REGULARIZED,0.2,30,29,3,0.0,0.014223504587914328,0.00829522919919838,29\n",
+      "K1,FUSION_REGULARIZED,0.3,30,30,2,0.0,0.001282269898106046,-0.0054945802216719,30\n",
+      "K1,FUSION_REGULARIZED,0.4,30,30,3,0.0,-0.0032963214879119435,0.020698838878786593,30\n",
+      "K1,FUSION_REGULARIZED,0.5,30,30,5,0.0,-0.006017669362806228,-0.00592351759735971,30\n",
+      "K1,FUSION_REGULARIZED,0.6,30,30,7,0.0,-0.009524034366249415,0.0232301195218486,30\n",
+      "K1,FUSION_REGULARIZED,0.7,30,30,2,0.0,-0.014993728525402743,0.030823320520580278,30\n",
+      "K1,FUSION_REGULARIZED,0.8,30,29,4,0.0,-0.02640459933557923,0.01582355075847773,29\n",
+      "K1,FUSION_REGULARIZED,0.9,30,28,6,0.0,-0.049621188224361554,0.0004283406642061814,28\n",
+      "K1,FUSION_SITE_STRICT,0.1,30,23,6,0.0,0.05748924019808337,0.003981354996818345,23\n",
+      "K1,FUSION_SITE_STRICT,0.2,30,22,2,0.0,0.017402481859182053,-0.02795037307301518,22\n",
+      "K1,FUSION_SITE_STRICT,0.3,30,23,3,0.0,-0.00045077415818337046,-0.0025961150553818683,23\n",
+      "K1,FUSION_SITE_STRICT,0.4,30,23,4,0.0,0.0010124462655877868,-0.01261723089952088,23\n",
+      "K1,FUSION_SITE_STRICT,0.5,30,21,2,0.0,0.018720782787873536,0.010984199000798648,21\n",
+      "K1,FUSION_SITE_STRICT,0.6,30,22,5,0.0,0.0005557246866411152,-0.06387901648198104,22\n",
+      "K1,FUSION_SITE_STRICT,0.7,30,19,1,0.0,-0.011778035534913356,0.019856448141409633,19\n",
+      "K1,FUSION_SITE_STRICT,0.8,30,18,1,0.0,-0.01968979404201829,0.002837353324641498,18\n",
+      "K1,FUSION_SITE_STRICT,0.9,30,18,5,0.0,-0.040604567661011774,0.018182103678332617,18\n",
+      "K1,HAJEK,0.1,30,27,1,0.0,0.05535842563986895,-0.010251289859670444,27\n",
+      "K1,HAJEK,0.2,30,29,6,0.0,0.019194930261463503,-0.01687575195308671,29\n",
+      "K1,HAJEK,0.3,30,26,5,0.0,0.005161163560093033,-0.009300470458188536,26\n",
+      "K1,HAJEK,0.4,30,28,14,0.0,-0.0009649361013680712,0.017915999433111625,28\n",
+      "K1,HAJEK,0.5,30,26,9,0.0,-0.005184405765621415,0.017554612179544793,26\n",
+      "K1,HAJEK,0.6,30,28,10,0.0,-0.00930347518332812,0.007668499532665847,28\n",
+      "K1,HAJEK,0.7,30,29,10,0.0,-0.015561716954007421,0.046645710567663194,29\n",
+      "K1,HAJEK,0.8,30,29,8,0.0,-0.028927488349055088,0.022143514984627684,29\n",
+      "K1,HAJEK,0.9,30,25,5,0.0,-0.0681327696967342,0.024089305090613397,25\n",
+      "K1,IPW_RAW,0.1,30,29,1,0.0,0.05207882103590885,-0.002153872812337526,29\n",
+      "K1,IPW_RAW,0.2,30,30,9,0.0,0.014673706553331408,-0.007916666666666667,30\n",
+      "K1,IPW_RAW,0.3,30,30,6,0.0,0.003918911915709296,-0.011500000000000003,30\n",
+      "K1,IPW_RAW,0.4,30,29,14,0.0,-0.00033957934650136813,0.012672413793103434,29\n",
+      "K1,IPW_RAW,0.5,30,30,12,0.0,-0.003700231022806769,0.014872053872053863,30\n",
+      "K1,IPW_RAW,0.6,30,29,12,0.0,-0.007959736437113315,-0.005923547334373039,29\n",
+      "K1,IPW_RAW,0.7,30,27,11,0.0,-0.013897217164887307,0.024496002270988363,27\n",
+      "K1,IPW_RAW,0.8,30,27,9,0.0,-0.02858995447610951,0.004355791629734228,27\n",
+      "K1,IPW_RAW,0.9,30,21,6,0.0,-0.06697205848999802,0.00978391047537795,21\n",
+      "K1,RF_AIPW_GUARDED_PROJECTED,0.1,30,30,0,0.0,0.052067564807431514,-0.0012499999999999955,30\n",
+      "K1,RF_AIPW_GUARDED_PROJECTED,0.2,30,30,1,0.0,0.014692991038569808,0.005092652244227032,30\n",
+      "K1,RF_AIPW_GUARDED_PROJECTED,0.3,30,30,1,0.0,0.003909424467594629,-0.007668547052122099,30\n",
+      "K1,RF_AIPW_GUARDED_PROJECTED,0.4,30,30,3,0.0,-0.00038062901943766784,0.021071434852645326,30\n",
+      "K1,RF_AIPW_GUARDED_PROJECTED,0.5,30,30,1,0.0,-0.003841372894240569,0.008285945534183966,30\n",
+      "K1,RF_AIPW_GUARDED_PROJECTED,0.6,30,30,4,0.0,-0.00786391670496528,0.01913429176858696,30\n",
+      "K1,RF_AIPW_GUARDED_PROJECTED,0.7,30,30,1,0.0,-0.014180987939572188,0.042863419436510834,30\n",
+      "K1,RF_AIPW_GUARDED_PROJECTED,0.8,30,30,3,0.0,-0.028608909835395938,0.009261933164689935,30\n",
+      "K1,RF_AIPW_GUARDED_PROJECTED,0.9,30,30,3,0.0,-0.06635794180767646,-0.012797447951952094,30\n",
+      "K1,RF_AIPW_GUARDED_RAW,0.1,30,29,1,0.0,0.05206756480743151,-0.002847162035440634,29\n",
+      "K1,RF_AIPW_GUARDED_RAW,0.2,30,30,9,0.0,0.014692991038569808,-0.006558984562413568,30\n",
+      "K1,RF_AIPW_GUARDED_RAW,0.3,30,30,6,0.0,0.003909424467594629,-0.009028709636889032,30\n",
+      "K1,RF_AIPW_GUARDED_RAW,0.4,30,30,14,0.0,-0.00038062901943766784,0.014976207509465888,30\n",
+      "K1,RF_AIPW_GUARDED_RAW,0.5,30,30,12,0.0,-0.003841372894240569,0.008663633346191761,30\n",
+      "K1,RF_AIPW_GUARDED_RAW,0.6,30,29,12,0.0,-0.00786391670496528,0.001282260122020959,29\n",
+      "K1,RF_AIPW_GUARDED_RAW,0.7,30,29,12,0.0,-0.014180987939572188,0.026660461079968893,29\n",
+      "K1,RF_AIPW_GUARDED_RAW,0.8,30,29,9,0.0,-0.028608909835395973,0.002993329838053009,29\n",
+      "K1,RF_AIPW_GUARDED_RAW,0.9,30,29,6,0.0,-0.06635794180767646,0.008223573074628487,29\n",
+      "K1,RF_AIPW_SITE_STRICT,0.1,30,22,4,0.0,0.055662772510285376,-0.017692508792465644,22\n",
+      "K1,RF_AIPW_SITE_STRICT,0.2,30,23,10,0.0,0.01635420703066949,-0.03516654686399403,23\n",
+      "K1,RF_AIPW_SITE_STRICT,0.3,30,21,4,0.0,0.0006027394860204444,-0.01885037692319945,21\n",
+      "K1,RF_AIPW_SITE_STRICT,0.4,30,22,11,0.0,0.00048157896632234715,0.005564299317227537,22\n",
+      "K1,RF_AIPW_SITE_STRICT,0.5,30,24,10,0.0,0.016641536612397458,-0.012550085432982258,24\n",
+      "K1,RF_AIPW_SITE_STRICT,0.6,30,23,9,0.0,0.0002656159670983225,-0.0318122965555407,23\n",
+      "K1,RF_AIPW_SITE_STRICT,0.7,30,22,11,0.0,-0.012387454013614093,0.02008719831257002,22\n",
+      "K1,RF_AIPW_SITE_STRICT,0.8,30,21,9,0.0,-0.021079149654553136,0.0334111950937192,21\n",
+      "K1,RF_AIPW_SITE_STRICT,0.9,30,17,6,0.0,-0.0415823137632276,-0.004794961048540243,17\n",
+      "K1,RIDGE_FULL_PROJECTED,0.1,30,30,0,0.0,0.05208470096816224,-0.00301908752327746,30\n",
+      "K1,RIDGE_FULL_PROJECTED,0.2,30,30,1,0.0,0.014651962218811808,0.003413522012578633,30\n",
+      "K1,RIDGE_FULL_PROJECTED,0.3,30,30,1,0.0,0.0039196326014569625,-0.007707023060796666,30\n",
+      "K1,RIDGE_FULL_PROJECTED,0.4,30,30,3,0.0,-0.00033185339345110065,0.018573498964803297,30\n",
+      "K1,RIDGE_FULL_PROJECTED,0.5,30,30,1,0.0,-0.0037522970325862357,0.01216698858488383,30\n",
+      "K1,RIDGE_FULL_PROJECTED,0.6,30,30,3,0.0,-0.007951621035231447,0.02200327031985323,30\n",
+      "K1,RIDGE_FULL_PROJECTED,0.7,30,30,1,0.0,-0.013967177628524374,0.04282568913300136,30\n",
+      "K1,RIDGE_FULL_PROJECTED,0.8,30,30,2,0.0,-0.02865619750633242,0.01047512364382503,30\n",
+      "K1,RIDGE_FULL_PROJECTED,0.9,30,30,3,0.0,-0.06688958380920587,-0.001283037128544203,30\n",
+      "KA,AIPW_STRATA_RAW,0.1,30,25,4,0.0,0.0562373797148041,-0.0192818050518376,25\n",
+      "KA,AIPW_STRATA_RAW,0.2,30,28,3,0.0,0.019225114252865445,-0.03750495080554234,28\n",
+      "KA,AIPW_STRATA_RAW,0.3,30,23,2,0.0,0.005939277934677754,-0.06649113153196069,23\n",
+      "KA,AIPW_STRATA_RAW,0.4,30,28,8,0.0,0.00255263332538707,-0.08982551265943443,28\n",
+      "KA,AIPW_STRATA_RAW,0.5,30,27,6,0.0,0.004623865565339571,-0.07315006197034533,27\n",
+      "KA,AIPW_STRATA_RAW,0.6,30,29,7,0.0,0.007260117180841654,-0.07189219673102312,29\n",
+      "KA,AIPW_STRATA_RAW,0.7,30,28,4,0.0,0.013012347493264175,-0.023903173982588326,28\n",
+      "KA,AIPW_STRATA_RAW,0.8,30,27,6,0.0,0.016776074120929355,-0.008244713520442455,27\n",
+      "KA,AIPW_STRATA_RAW,0.9,30,26,4,0.0,0.009797384408306084,0.009316535879125953,26\n",
+      "KA,BAYES_PSEUDO_FORMULA_V67,0.1,30,15,3,0.0,0.05515168611574237,0.04823365696345285,15\n",
+      "KA,BAYES_PSEUDO_FORMULA_V67,0.2,30,22,2,0.0,0.028133765799446646,-0.009573592296925974,22\n",
+      "KA,BAYES_PSEUDO_FORMULA_V67,0.3,30,26,3,0.0,0.011707426666569728,-0.009096529782059557,26\n",
+      "KA,BAYES_PSEUDO_FORMULA_V67,0.4,30,26,2,0.0,0.006334947664893936,-0.017889283428204963,26\n",
+      "KA,BAYES_PSEUDO_FORMULA_V67,0.5,30,27,4,0.0,0.00442111939332168,-0.01964268528656808,27\n",
+      "KA,BAYES_PSEUDO_FORMULA_V67,0.6,30,29,3,0.0,0.003669387528723424,-0.021859657880459172,29\n",
+      "KA,BAYES_PSEUDO_FORMULA_V67,0.7,30,28,1,0.0,0.003358833899845937,0.002351465882258053,28\n",
+      "KA,BAYES_PSEUDO_FORMULA_V67,0.8,30,25,3,0.0,-0.0013940360790098106,-0.008676068646917261,25\n",
+      "KA,BAYES_PSEUDO_FORMULA_V67,0.9,30,25,0,0.0,-0.019538037884406053,0.012473184739472627,25\n",
+      "KA,BAYES_REGULARIZED,0.1,30,15,3,0.0,0.05515168611574237,0.04823365696345285,15\n",
+      "KA,BAYES_REGULARIZED,0.2,30,22,2,0.0,0.028133765799446646,-0.009573592296925974,22\n",
+      "KA,BAYES_REGULARIZED,0.3,30,26,3,0.0,0.011707426666569728,-0.009096529782059557,26\n",
+      "KA,BAYES_REGULARIZED,0.4,30,26,2,0.0,0.006334947664893936,-0.017889283428204963,26\n",
+      "KA,BAYES_REGULARIZED,0.5,30,27,4,0.0,0.00442111939332168,-0.01964268528656808,27\n",
+      "KA,BAYES_REGULARIZED,0.6,30,29,3,0.0,0.003669387528723424,-0.021859657880459172,29\n",
+      "KA,BAYES_REGULARIZED,0.7,30,28,1,0.0,0.003358833899845937,0.002351465882258053,28\n",
+      "KA,BAYES_REGULARIZED,0.8,30,25,3,0.0,-0.0013940360790098106,-0.008676068646917261,25\n",
+      "KA,BAYES_REGULARIZED,0.9,30,25,0,0.0,-0.019538037884406053,0.012473184739472627,25\n",
+      "KA,CF_RIDGE_PROJECTED,0.1,30,30,4,0.0,0.06927935396583475,-0.01575787401574804,30\n",
+      "KA,CF_RIDGE_PROJECTED,0.2,30,30,0,0.0,0.026419566597356905,-0.011411284763646968,30\n",
+      "KA,CF_RIDGE_PROJECTED,0.3,30,30,1,0.0,0.00980199874144607,0.004142863661826457,30\n",
+      "KA,CF_RIDGE_PROJECTED,0.4,30,30,0,0.0,0.004010535421426824,-0.0019688634732003994,30\n",
+      "KA,CF_RIDGE_PROJECTED,0.5,30,30,1,0.0,0.0017489592316514801,-0.020242985463086397,30\n",
+      "KA,CF_RIDGE_PROJECTED,0.6,30,30,1,0.0,0.0019844180637090696,-0.019620020917837332,30\n",
+      "KA,CF_RIDGE_PROJECTED,0.7,30,30,3,0.0,0.004378646328972913,-0.01919772136076483,30\n",
+      "KA,CF_RIDGE_PROJECTED,0.8,30,30,2,0.0,0.0037810841838394754,-0.007197660576028605,30\n",
+      "KA,CF_RIDGE_PROJECTED,0.9,30,30,2,0.0,-0.018406120409281784,-0.0115891633266745,30\n",
+      "KA,CF_RIDGE_RAW,0.1,30,29,8,0.0,0.08243173659722965,-0.029352669580330417,29\n",
+      "KA,CF_RIDGE_RAW,0.2,30,26,6,0.0,0.037675991546216,-0.03605718777285961,26\n",
+      "KA,CF_RIDGE_RAW,0.3,30,27,6,0.0,0.019773795991123316,-0.05642251307863707,27\n",
+      "KA,CF_RIDGE_RAW,0.4,30,23,4,0.0,0.01261617426753624,0.004840366068693951,23\n",
+      "KA,CF_RIDGE_RAW,0.5,30,27,7,0.0,0.008979603216008826,0.0018980135131312543,27\n",
+      "KA,CF_RIDGE_RAW,0.6,30,26,5,0.0,0.007694219297646693,-0.021839869922744653,26\n",
+      "KA,CF_RIDGE_RAW,0.7,30,23,2,0.0,0.009185598935684169,-0.014885252745770348,23\n",
+      "KA,CF_RIDGE_RAW,0.8,30,23,5,0.0,0.003946025178299719,-0.008195780217001397,23\n",
+      "KA,CF_RIDGE_RAW,0.9,30,25,1,0.0,-0.03189197260632011,0.018020733076971808,25\n",
+      "KA,FUSION_REGULARIZED,0.1,30,27,10,0.0,0.05029849662283532,-0.004907226193959454,27\n",
+      "KA,FUSION_REGULARIZED,0.2,30,29,3,0.0,0.022420559858799656,-0.015561523781823485,29\n",
+      "KA,FUSION_REGULARIZED,0.3,30,30,5,0.0,0.007101836733858145,-0.009663514450514816,30\n",
+      "KA,FUSION_REGULARIZED,0.4,30,30,3,0.0,0.0025392980806802933,-0.006541145440030168,30\n",
+      "KA,FUSION_REGULARIZED,0.5,30,30,3,0.0,0.0019015013123081632,-0.017812647853473675,30\n",
+      "KA,FUSION_REGULARIZED,0.6,30,30,3,0.0,0.0027603417490487244,-0.013801545309327697,30\n",
+      "KA,FUSION_REGULARIZED,0.7,30,30,2,0.0,0.005701307536831137,-0.00599681364046063,30\n",
+      "KA,FUSION_REGULARIZED,0.8,30,29,2,0.0,0.006320560731399,-0.009487716596524063,29\n",
+      "KA,FUSION_REGULARIZED,0.9,30,28,4,0.0,0.002802711191656268,-0.02760268000164979,28\n",
+      "KA,FUSION_SITE_STRICT,0.1,30,15,3,0.0,0.07744289615517239,-0.013664753248071992,15\n",
+      "KA,FUSION_SITE_STRICT,0.2,30,20,1,0.0,0.040410332452338306,-0.11057734669447765,20\n",
+      "KA,FUSION_SITE_STRICT,0.3,30,20,5,0.0,0.01580798758058069,0.016399228745752798,20\n",
+      "KA,FUSION_SITE_STRICT,0.4,30,22,4,0.0,0.007011473121905997,-0.016408546767225276,22\n",
+      "KA,FUSION_SITE_STRICT,0.5,30,20,3,0.0,0.01102699020665406,0.002829036901809101,20\n",
+      "KA,FUSION_SITE_STRICT,0.6,30,19,2,0.0,0.004355343143246893,0.02409673563780806,19\n",
+      "KA,FUSION_SITE_STRICT,0.7,30,18,0,0.0,0.003149990592561394,0.013012825668863168,18\n",
+      "KA,FUSION_SITE_STRICT,0.8,30,18,1,0.0,0.004655145636040672,0.033597703114575786,18\n",
+      "KA,FUSION_SITE_STRICT,0.9,30,18,5,0.0,0.00795892145489506,0.07006592130678088,18\n",
+      "KA,HAJEK,0.1,30,23,1,0.0,0.0562373797148041,-0.04637412640305503,23\n",
+      "KA,HAJEK,0.2,30,20,0,0.0,0.01922511425286545,-0.0265299746341263,20\n",
+      "KA,HAJEK,0.3,30,18,0,0.0,0.005939277934677753,-0.0900147824921996,18\n",
+      "KA,HAJEK,0.4,30,21,0,0.0,0.00255263332538707,-0.09706040182618453,21\n",
+      "KA,HAJEK,0.5,30,26,0,0.0,0.004623865565339567,-0.0743315525223242,26\n",
+      "KA,HAJEK,0.6,30,24,0,0.0,0.007260117180841658,-0.05622380411728379,24\n",
+      "KA,HAJEK,0.7,30,23,0,0.0,0.013012347493264177,-0.06673813251147381,23\n",
+      "KA,HAJEK,0.8,30,23,0,0.0,0.016776074120929355,0.001469087638114703,23\n",
+      "KA,HAJEK,0.9,30,21,0,0.0,0.009797384408306086,0.008115362440529853,21\n",
+      "KA,IPW_RAW,0.1,30,29,6,0.0,0.09550849011294044,-0.059212170492923134,29\n",
+      "KA,IPW_RAW,0.2,30,27,5,0.0,0.049319016595408736,-0.05987605699761893,27\n",
+      "KA,IPW_RAW,0.3,30,28,10,0.0,0.0332588447718119,-0.022073564022359615,28\n",
+      "KA,IPW_RAW,0.4,30,26,6,0.0,0.026320584320426756,-0.01648172340842246,26\n",
+      "KA,IPW_RAW,0.5,30,29,9,0.0,0.02395574748671376,-0.02386701307467228,29\n",
+      "KA,IPW_RAW,0.6,30,25,9,0.0,0.024946960751362733,-0.027996781366270568,25\n",
+      "KA,IPW_RAW,0.7,30,25,3,0.0,0.027203253133582333,-0.037521188148248646,25\n",
+      "KA,IPW_RAW,0.8,30,28,9,0.0,0.027238459737247693,-0.03373227341929164,28\n",
+      "KA,IPW_RAW,0.9,30,24,6,0.0,0.009699077220593938,0.01218743372110595,24\n",
+      "KA,RF_AIPW_GUARDED_PROJECTED,0.1,30,30,2,0.0,0.06915465475156042,-0.015257874015748029,30\n",
+      "KA,RF_AIPW_GUARDED_PROJECTED,0.2,30,30,0,0.0,0.0259847651322909,-0.008744618096980301,30\n",
+      "KA,RF_AIPW_GUARDED_PROJECTED,0.3,30,30,1,0.0,0.009532482426617521,0.00572619699515979,30\n",
+      "KA,RF_AIPW_GUARDED_PROJECTED,0.4,30,30,0,0.0,0.003548180660858857,0.0026144698601329322,30\n",
+      "KA,RF_AIPW_GUARDED_PROJECTED,0.5,30,30,1,0.0,0.0013351624547988294,-0.020742985463086398,30\n",
+      "KA,RF_AIPW_GUARDED_PROJECTED,0.6,30,30,2,0.0,0.0017794402333154355,-0.023870020917837333,30\n",
+      "KA,RF_AIPW_GUARDED_PROJECTED,0.7,30,30,2,0.0,0.004520329587705154,0.0005522786392351634,30\n",
+      "KA,RF_AIPW_GUARDED_PROJECTED,0.8,30,30,1,0.0,0.003885843502601666,-0.014780993909361936,30\n",
+      "KA,RF_AIPW_GUARDED_PROJECTED,0.9,30,30,2,0.0,-0.017746634688755456,-0.006255829993341172,30\n",
+      "KA,RF_AIPW_GUARDED_RAW,0.1,30,28,5,0.0,0.08237168132861858,-0.03813069465232804,28\n",
+      "KA,RF_AIPW_GUARDED_RAW,0.2,30,27,5,0.0,0.03726003107760593,-0.034987773763447,27\n",
+      "KA,RF_AIPW_GUARDED_RAW,0.3,30,27,6,0.0,0.019356937439363796,-0.020782803264929515,27\n",
+      "KA,RF_AIPW_GUARDED_RAW,0.4,30,26,5,0.0,0.012165913805913954,0.016142566281193056,26\n",
+      "KA,RF_AIPW_GUARDED_RAW,0.5,30,26,5,0.0,0.00851727763935948,-0.01941218451143404,26\n",
+      "KA,RF_AIPW_GUARDED_RAW,0.6,30,26,5,0.0,0.007415976279182809,-0.029909369474455938,26\n",
+      "KA,RF_AIPW_GUARDED_RAW,0.7,30,25,1,0.0,0.009262974068078404,0.010297927518193408,25\n",
+      "KA,RF_AIPW_GUARDED_RAW,0.8,30,23,2,0.0,0.003966850930306457,-0.01941913791170406,23\n",
+      "KA,RF_AIPW_GUARDED_RAW,0.9,30,25,1,0.0,-0.03134799053741745,0.011791078919438914,25\n",
+      "KA,RF_AIPW_SITE_STRICT,0.1,30,22,6,0.0,0.0900653425391781,-0.0072395429936115445,22\n",
+      "KA,RF_AIPW_SITE_STRICT,0.2,30,21,4,0.0,0.039359484554592705,0.03794961951868824,21\n",
+      "KA,RF_AIPW_SITE_STRICT,0.3,30,17,4,0.0,0.010992737823555499,0.05241131195287305,17\n",
+      "KA,RF_AIPW_SITE_STRICT,0.4,30,19,4,0.0,0.0022666055773459814,0.08266424305872141,19\n",
+      "KA,RF_AIPW_SITE_STRICT,0.5,30,19,5,0.0,0.0008375679409465258,-0.02954718743875737,19\n",
+      "KA,RF_AIPW_SITE_STRICT,0.6,30,19,6,0.0,-0.008693480746671563,0.03689949996163561,19\n",
+      "KA,RF_AIPW_SITE_STRICT,0.7,30,22,4,0.0,0.001515256047975545,0.07748662688506341,22\n",
+      "KA,RF_AIPW_SITE_STRICT,0.8,30,17,4,0.0,-0.004193206774583093,0.024050782833587452,17\n",
+      "KA,RF_AIPW_SITE_STRICT,0.9,30,16,2,0.0,0.0058139158668074975,-0.010349849018448267,16\n",
+      "KA,RIDGE_FULL_PROJECTED,0.1,30,30,3,0.0,0.07101653707428895,-0.017166666666666674,30\n",
+      "KA,RIDGE_FULL_PROJECTED,0.2,30,30,1,0.0,0.027563287249167047,-0.025338050314465437,30\n",
+      "KA,RIDGE_FULL_PROJECTED,0.3,30,30,1,0.0,0.01068148927546827,0.004234800838574389,30\n",
+      "KA,RIDGE_FULL_PROJECTED,0.4,30,30,0,0.0,0.005680098877968928,-0.013414078674948267,30\n",
+      "KA,RIDGE_FULL_PROJECTED,0.5,30,30,1,0.0,0.004508418519186694,-0.029646293656913066,30\n",
+      "KA,RIDGE_FULL_PROJECTED,0.6,30,30,2,0.0,0.004537872036308524,-0.0274841469251017,30\n",
+      "KA,RIDGE_FULL_PROJECTED,0.7,30,30,1,0.0,0.007173210020733605,-0.017848638844686272,30\n",
+      "KA,RIDGE_FULL_PROJECTED,0.8,30,30,1,0.0,0.005065824722537392,-0.011826233860283435,30\n",
+      "KA,RIDGE_FULL_PROJECTED,0.9,30,30,0,0.0,-0.02102576019519922,-0.026959135864557296,30\n"
+    ),
+    Archived_V47_audit=paste0(
+      "check,field,rows,max_abs_difference,status\n",
+      "nominal replay vs archive,n,114,0.0,PASS\n",
+      "nominal replay vs archive,covered,114,0.0,PASS\n",
+      "nominal replay vs archive,issued,114,0.0,PASS\n",
+      "nominal replay vs archive,mean_halfwidth,114,1.1102230246251565e-16,PASS\n",
+      "t-budget replay vs archive,n,72,0.0,PASS\n",
+      "t-budget replay vs archive,covered,72,0.0,PASS\n",
+      "t-budget replay vs archive,coverage,72,0.0,PASS\n",
+      "t-budget replay vs archive,scale,72,0.0,PASS\n",
+      "t-budget replay vs archive,mean_halfwidth,72,0.0,PASS\n",
+      "t-budget replay vs archive,calibration_target_halfwidth,72,0.0,PASS\n",
+      "independent simulation summary vs replicate rows,reps,5,0.0,PASS\n",
+      "independent simulation summary vs replicate rows,valid,5,0.0,PASS\n",
+      "independent simulation summary vs replicate rows,unconditional_band_pct,5,1.4210854715202004e-14,PASS\n",
+      "independent simulation summary vs replicate rows,unconditional_ellipsoid_all_pct,5,1.4210854715202004e-14,PASS\n",
+      "independent simulation summary vs replicate rows,unconditional_pointwise_all_pct,5,0.0,PASS\n",
+      "independent simulation summary vs replicate rows,pointwise_mid_pct,5,1.4210854715202004e-14,PASS\n",
+      "clinical counts independent covariance check,kappa_initial,11,0.0,PASS\n",
+      "clinical counts independent covariance check,kappa_OR,11,1.1102230246251565e-16,PASS\n",
+      "clinical counts independent covariance check,Delta,11,8.326672684688674e-17,PASS\n",
+      "clinical counts independent covariance check,loss_change_per1000,11,2.220446049250313e-15,PASS\n",
+      "clinical counts independent covariance check,A_initial,11,9.367506770274758e-17,PASS\n",
+      "clinical counts independent covariance check,A_OR,11,2.7755575615628914e-17,PASS\n",
+      "clinical counts independent covariance check,paired_SE,11,8.326672684688674e-17,PASS\n",
+      "clinical counts independent covariance check,Wald_lower,11,1.6653345369377348e-15,PASS\n",
+      "clinical counts independent covariance check,Wald_upper,11,1.609823385706477e-15,PASS\n",
+      "clinical counts independent covariance check,ellipsoid_lower,11,1.2119472092564365e-13,PASS\n",
+      "clinical counts independent covariance check,ellipsoid_upper,11,1.2112533198660458e-13,PASS\n",
+      "equation index,Main_numbered_equations.csv,25,0.0,PASS\n",
+      "equation index,Supplement_numbered_equations.csv,54,0.0,PASS\n"
+    ),
+    Archived_grid_audit=paste0(
+      "sheet,expected_unique,actual_unique,duplicate_keys,missing_keys,unexpected_keys,status\n",
+      "MF_FULL_REFIT_COVERAGE,94770,94770,0,0,0,PASS\n",
+      "POINT_BIAS_RMSE,94770,94770,0,0,0,PASS\n",
+      "REFERENCE_TRUTH,1215,1215,0,0,0,PASS\n"
+    )
+  )
+  origin<-c(
+    Archived_nominal_bands="Replayed_nominal_summary.csv",
+    Archived_width_matched_t_budget="Replayed_t_budget_summary.csv",
+    Archived_width_matched_other_budget="width_matched_summary.csv",
+    Archived_paired_vs_chi="paired_vs_chi_ellipsoid.csv",
+    Archived_point_comparison="point_comparison.csv",
+    Archived_nonlinear_small_experiment="nonlinear_summary.csv",
+    Archived_independent_summary="sim_summary.csv",
+    Archived_clinical_reconstruction="FWKC_V47_package/Clinical_recomputed.csv",
+    Archived_prevalence_crossovers="Analytical_prevalence_crossovers.csv",
+    Archived_endpoint_changes="C_endpoint_changes_by_prevalence.csv",
+    Archived_V47_audit="FWKC_V47_package/Evidence_checks.csv",
+    Archived_grid_audit="FWKC_V48_archive_grid_audit.csv"
+  )
+  esc<-function(x){x<-gsub('&','&amp;',as.character(x),fixed=TRUE);x<-gsub('<','&lt;',x,fixed=TRUE);gsub('>','&gt;',x,fixed=TRUE)}
+  report<-file.path(archive,'Archived_Tables.html');con<-file(report,'wt',encoding='UTF-8')
+  tryCatch({writeLines(c('<!doctype html><html><head><meta charset="utf-8"><style>body{font:11pt Calibri,Arial}table{border-collapse:collapse;font-size:9pt;margin-bottom:20px}td,th{border:1px solid #aaa;padding:4px}th{background:#e7eef3}</style></head><body><h1>Previously supplied evidence (separate from final production)</h1><p>Source tables are retained separately. No new historical refitting, no pooling with FULL or HIST. The nonlinear experiment is very small; clinical intervals use working participant independence; provenance and ethical permissions require author verification.</p>'),con)
+    for(nm in names(legacy)){d<-read.csv(text=legacy[[nm]],check.names=FALSE);writeLines(legacy[[nm]],file.path(archive,paste0(nm,'.csv')),useBytes=TRUE);write.table(d,file.path(archive,paste0(nm,'.tsv')),sep='\t',row.names=FALSE,quote=FALSE,na='NA');writeLines(c(paste0('<h2>',esc(nm),'</h2><p>Source: ',esc(origin[nm]),'</p>'),'<table>',paste0('<tr>',paste0('<th>',esc(names(d)),'</th>',collapse=''),'</tr>')),con);for(i in seq_len(nrow(d)))writeLines(paste0('<tr>',paste0('<td>',esc(unlist(d[i,,drop=FALSE],use.names=FALSE)),'</td>',collapse=''),'</tr>'),con);writeLines('</table>',con)}
+    writeLines('</body></html>',con)
+  },finally=close(con))
+  write.csv(data.frame(table=names(origin),source=unname(origin),status='Previously supplied output; not a new run'),file.path(archive,'SOURCE_INDEX.csv'),row.names=FALSE)
+  # Make combined upload from compact reports only. No checkpoints or millions of rows.
+  writeLines(c('FWKC V49 FINAL PRODUCTION',paste('Scope:',scope),paste('Completed grids:',paste(grids,collapse=', ')),paste('Designs:',sum(audit$designs)),paste('Outer replicates per design:',1000),paste('Total outer datasets:',sum(audit$outer_total)),'FULL and HIST are distinct generators: do not pool their coverage.','All 121 weights and all procedure variants are retained per design.','New runs do not execute bootstrap; archived bootstrap / multiplier evidence is separate.','Corrected-centre intervals are exploratory; no claim of calibrated post-projection inference.','Original 13-estimator historical replay, clinical provenance and applicable reviewer-specific gaps remain separate.',format(Sys.time())),marker)
+  # Stage manifests and source code remain on disk. The combined archive uses relative names.
+  oldwd<-getwd();on.exit(setwd(oldwd),add=TRUE);setwd(root)
+  members<-c(unlist(lapply(grids,function(g){rel<-file.path(g,'R1000');file.path(rel,c('PUBLICATION_TABLES','COMPLETE.txt','coverage_audit.csv','design.csv','truth_grid.csv','truth_checks.csv','checkpoint_provenance.csv','config.rds','sessionInfo.txt','progress.log','import_status.txt','all121_by_design.csv.gz','all121_paired_by_design.csv.gz'))})),file.path(paste0('FINAL_',scope),c('ARCHIVED_EVIDENCE','FINAL_GRID_AUDIT.csv','FINAL_COMPLETE.txt')))
+  # Omit only optional progress log if no missing work needed; core files checked explicitly.
+  members<-members[file.exists(members)]
+  tmp<-paste0(oldbundle,'.partial');unlink(tmp)
+  tryCatch({utils::tar(tmp,files=members,compression='gzip',tar='internal');stopifnot(file.exists(tmp),file.info(tmp)$size>0);stopifnot(file.rename(tmp,oldbundle))},error=function(e){unlink(tmp);unlink(marker);stop('Final archive failed; existing completed design summaries retained. Rerun same code: ',conditionMessage(e))})
+  cat('\nFINAL COMPLETE. Upload:',oldbundle,'\n');flush.console()
+}
+final_driver()
+
+})
