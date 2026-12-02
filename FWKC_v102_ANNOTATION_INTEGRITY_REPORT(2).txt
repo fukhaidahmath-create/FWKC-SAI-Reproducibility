@@ -1,0 +1,359 @@
+FWKC v102 | ANNOTATION INTEGRITY REPORT
+Date: 2026-11-12
+Source: FWKC_v102_COMPLETE_FULL_GRID_TIME_GATE_FIXED(3).txt
+Annotated output: FWKC_v102_COMPLETE_FULL_GRID_TIME_GATE_FIXED_ANNOTATED_AR.txt
+
+ORIGINAL SOURCE
+  Bytes: 874882
+  Lines: 8467
+  SHA256: 4378e1f8c1568b9feee09a684a6111e4f47e8a5dfcac5c5aecedee6984f00772
+  MD5: cfe5eaeab3df350b55299d2edb5b7d1b
+
+ANNOTATED FILE
+  Bytes: 1110787
+  Lines: 10466
+  Annotation-only lines: 1999
+  Annotated function definitions: 318
+  SHA256: e18448ad14f3eb88c95086ad773e55269cc2d44c7bbeaf019794f79aec366ac1
+  MD5: a7a9ef71a87c551725dba34b2086ad0a
+
+DETERMINISTIC BYTE-IDENTITY CHECK
+  Rule: remove only lines beginning: # [FW102-ANNOT]
+  Original bytes restored exactly: TRUE
+  Original line order unchanged: TRUE
+  Original line content unchanged: TRUE
+  First 256 source bytes preserved: TRUE
+  Number of original lines restored: 8467
+
+IMPORTANT RUNTIME LIMITATION
+  Rscript not installed in this environment; R parse/source execution was not performed.
+  All additions are full-line R comments, intended not to change executable R expressions.
+  HOWEVER, comment insertion changes source MD5 and code-hash dependent signatures.
+  The annotated file must NOT replace the original during a running/resumable full study.
+  Re-source and re-sign QA/baselines if the annotated file is used to launch a new run.
+  No journal acceptance, rank, indexing, inferential calibration, or worldwide priority guaranteed.
+
+SCIENTIFIC SCOPE
+  Existing mathematics are labelled ESTABLISHED; contextual implementations ADAPTATION;
+  potentially distinctive integration INTEGRATION; unproven claims or limitations VALIDATE.
+  The code annotations are not independent mathematical proofs or a replacement for a methods paper.
+
+ANNOTATION ANCHOR INDEX (original line -> function -> category)
+     15 | fw96_is_code                    | BOOTSTRAP/CODE ID [REPRODUCIBILITY]
+     27 | fw96_find_self                  | MODULE LAUNCHER / fw96_find_self
+    157 | fw78_active_source              | MODULE CONTROLLER/GATES / fw78_active_source
+    170 | fw77_detect_file                | MODULE CONTROLLER/PLAN / fw77_detect_file
+    244 | fw69_cfg                        | PARAMETERIZATION [DESIGN GRID]
+    269 | fw69_cfg                        | PARAMETERIZATION [DESIGN GRID]
+    285 | fw69_validate_cfg               | RESEARCH DESIGN VALIDATION
+    297 | fw69_kappa                      | MATH-01 [ESTABLISHED] LOSS-WEIGHTED KAPPA
+    305 | fw69_project_moments            | MATH-02 [ADAPTATION] FEASIBILITY CLIPPING
+    312 | fw69_gradient_hessian           | MATH-03 [ESTABLISHED] DELTA DERIVATIVES
+    327 | fw69_gram                       | MATH-04 [ESTABLISHED] CLUSTER SANDWICH
+    334 | fw69_paired_delta               | MATH-05 [ADAPTATION] PAIRED DELTA WITH CLUSTER COVARIANCE
+    365 | fw69_dgm_par                    | DESIGN-01 [ADAPTATION] STRESS DATA-GENERATING MECHANISMS
+    368 | fw69_alpha                      | DESIGN-02 PREVALENCE CALIBRATION
+    373 | fw69_dgm                        | DESIGN-03 SELECTIVE NEGATIVE RETEST
+    386 | fw69_truth                      | DESIGN-04 POPULATION REFERENCE TRUTH
+    410 | fw69_seed                       | REPRODUCIBILITY [DETERMINISTIC RNG]
+    415 | fw69_check_data                 | DESIGN INPUT CONTRACT
+    428 | fw69_y_ipw                      | EST-01 [ESTABLISHED] DIRECT IPW BASELINE
+    432 | fw69_y_strata                   | EST-02 [ESTABLISHED] STRATIFIED HAJEK
+    441 | fw69_y_aipw                     | EST-03 [ADAPTATION] AIPW PSEUDO-OUTCOME
+    447 | fw69_ridge_fit                  | EST-04 [ESTABLISHED] PENALIZED LOGISTIC RIDGE
+    471 | fw69_cf_folds                   | EST-05 [ADAPTATION] SITE-DISJOINT CROSS-FITTING
+    490 | fw69_nuisance                   | EST-06 [INTEGRATION] RF / RIDGE / GUARDED FALLBACK
+    542 | fw69_pseudo_bayes               | EST-07 [ADAPTATION] WEIGHTED PSEUDO-BETA BAYES
+    581 | fw73_estimate_reference         | PARITY REFERENCE [RESEARCH-SAFETY]
+    715 | fw69_estimate                   | EST-08 [INTEGRATION] 13 ESTIMATORS AND PAIRED COHERENCE
+    849 | fw69_design                     | MC-01 FACTORIAL GRID
+    861 | fw69_new_acc                    | MC-02 SUFFICIENT STATISTICS ACCUMULATOR
+    870 | fw69_accumulate                 | MC-03 FAILURE-AWARE PERFORMANCE ACCOUNTING
+    904 | fw69_pairs                      | MC-04 PREDEFINED PAIRED COMPARISONS
+    908 | fw69_mc_task                    | MC-05 SAME-DATASET PAIRED SQUARED-LOSS DIFFERENCE
+    962 | fw69_mc_jobs                    | MC-06 JOB PARTITION
+    983 | fw69_pool                       | ENGINEERING-01 SIGNED PARALLEL CHECKPOINTS
+   1034 | fw69_mc_tables                  | MC-07 EXACT REPORTED PERFORMANCE DEFINITIONS
+   1118 | fw69_bootsample                 | BOOT-01 [ESTABLISHED] SITE-CLUSTER RESAMPLING
+   1140 | fw69_cached_fit                 | BOOT-02 EXACT REUSE OF POINT FIT
+   1160 | fw69_boot_task                  | BOOT-03 FULL-REFIT INCLUDING NUISANCE
+   1220 | fw69_ci                         | CI-01 THREE EXPLICIT INTERVAL FAMILIES
+   1258 | fw69_boot_tables                | CI-02 VALIDITY AND COVERAGE BY DESIGN
+   1453 | fw69_real_load                  | REAL-01 DATA PROVENANCE
+   1469 | fw69_real                       | REAL-02 INTERPRETATION BOUNDARY
+   1536 | fw69_qa                         | QA-01 NUMERICAL AND DESIGN ASSERTIONS
+   1717 | fw69_prepare                    | REPRODUCIBILITY-02 INPUT AND RUN SIGNATURE
+   2428 | fw70_wilson                     | QA-02 UNCERTAINTY FOR SUCCESS PROPORTIONS
+   2437 | fw70_method_dictionary          | REPORTING-01 METHOD LABELS AND INTERPRETATION
+   2465 | fw70_write_manifest             | MODULE AUDIT/REPORT / fw70_write_manifest
+   2495 | fw70_extra_qa                   | MODULE AUDIT/REPORT / fw70_extra_qa
+   2541 | fw70_report_addendum            | MODULE AUDIT/REPORT / fw70_report_addendum
+   2612 | fw70_main                       | MODULE AUDIT/REPORT / fw70_main
+   2650 | fw69_bootsample                 | BOOT-01B EXACT-RNG OPTIMIZED RESAMPLER [LATE OVERRIDE]
+   2668 | fw71_bsample_qa                 | MODULE ENGINEERING/QA / fw71_bsample_qa
+   2708 | fw71_plan                       | MODULE ENGINEERING/QA / fw71_plan
+   2736 | fw71_bench_one                  | MODULE ENGINEERING/QA / fw71_bench_one
+   2744 | fw71_benchmark                  | ENGINEERING-02 RUNTIME BENCHMARK
+   2790 | fw71_audit_output               | MODULE ENGINEERING/QA / fw71_audit_output
+   2831 | fw71_main                       | MODULE ENGINEERING/QA / fw71_main
+   2870 | fw72_selftest_summary           | MODULE ENGINEERING/QA / fw72_selftest_summary
+   2905 | fw72_selftest_cache             | MODULE ENGINEERING/QA / fw72_selftest_cache
+   2944 | fw72_preflight                  | MODULE ENGINEERING/QA / fw72_preflight
+   2953 | fw72_main                       | MODULE ENGINEERING/QA / fw72_main
+   2993 | fw73_make_sampler               | ENGINEERING-03 EXACT-RNG BOOTSTRAP SAMPLER
+   3018 | fw73_strict_equal               | MODULE ENGINEERING/PARITY / fw73_strict_equal
+   3023 | fw73_optimizations_qa           | QA-03 PARITY OF OPTIMIZATIONS
+   3077 | fw73_bench_task                 | MODULE ENGINEERING/PARITY / fw73_bench_task
+   3087 | fw73_benchmark                  | MODULE ENGINEERING/PARITY / fw73_benchmark
+   3147 | fw73_scientific_release_gate    | MODULE ENGINEERING/PARITY / fw73_scientific_release_gate
+   3196 | fw73_main                       | MODULE ENGINEERING/PARITY / fw73_main
+   3236 | fw74_positive_int               | MODULE ENGINEERING/PARALLEL / fw74_positive_int
+   3243 | fw74_export_names               | MODULE ENGINEERING/PARALLEL / fw74_export_names
+   3256 | fw74_worker_init                | MODULE ENGINEERING/PARALLEL / fw74_worker_init
+   3276 | fw74_checkpoint_ok              | MODULE ENGINEERING/PARALLEL / fw74_checkpoint_ok
+   3294 | fw74_pool                       | ENGINEERING-04 PSOCK AND WORKER SAFETY
+   3380 | fw74_job_partition_qa           | MODULE ENGINEERING/PARALLEL / fw74_job_partition_qa
+   3421 | fw74_bootstrap_worker_qa        | MODULE ENGINEERING/PARALLEL / fw74_bootstrap_worker_qa
+   3483 | fw74_output_audit               | MODULE ENGINEERING/PARALLEL / fw74_output_audit
+   3521 | fw74_main                       | MODULE ENGINEERING/PARALLEL / fw74_main
+   3550 | fw75_atomic                     | MODULE ENGINEERING/CHECKPOINT / fw75_atomic
+   3577 | fw74_export_names               | MODULE ENGINEERING/PARALLEL / fw74_export_names
+   3585 | fw75_index_path                 | MODULE ENGINEERING/CHECKPOINT / fw75_index_path
+   3586 | fw75_index_write                | MODULE ENGINEERING/CHECKPOINT / fw75_index_write
+   3607 | fw75_checkpoint_ok              | MODULE ENGINEERING/CHECKPOINT / fw75_checkpoint_ok
+   3637 | fw75_pool                       | ENGINEERING-05 CHECKPOINT STREAMING
+   3741 | fw75_selftest_checkpoint        | MODULE ENGINEERING/CHECKPOINT / fw75_selftest_checkpoint
+   3760 | fw75_release_checks             | MODULE ENGINEERING/CHECKPOINT / fw75_release_checks
+   3776 | fw75_main                       | MODULE ENGINEERING/CHECKPOINT / fw75_main
+   3804 | fw76_index_mode                 | MODULE ENGINEERING/INTEGRITY / fw76_index_mode
+   3810 | fw76_atomic_sidecar             | MODULE ENGINEERING/INTEGRITY / fw76_atomic_sidecar
+   3825 | fw76_index_write                | MODULE ENGINEERING/INTEGRITY / fw76_index_write
+   3843 | fw76_quarantine                 | MODULE ENGINEERING/INTEGRITY / fw76_quarantine
+   3857 | fw76_checkpoint_ok              | ENGINEERING-06 CHECKPOINT INTEGRITY
+   3898 | fw69_boot_task                  | BOOT-03B TRACKING BOOT ATTEMPTS [LATE OVERRIDE]
+   3911 | fw74_export_names               | MODULE ENGINEERING/PARALLEL / fw74_export_names
+   3918 | fw69_boot_tables                | CI-02 VALIDITY AND COVERAGE BY DESIGN
+   3941 | fw76_integrity_selftest         | MODULE ENGINEERING/INTEGRITY / fw76_integrity_selftest
+   3986 | fw76_execution_scope            | MODULE ENGINEERING/INTEGRITY / fw76_execution_scope
+   4013 | fw76_scope_report               | MODULE ENGINEERING/INTEGRITY / fw76_scope_report
+   4048 | fw76_output_gate                | MODULE ENGINEERING/INTEGRITY / fw76_output_gate
+   4068 | fw76_main                       | MODULE ENGINEERING/INTEGRITY / fw76_main
+   4095 | fw77_find_source                | MODULE CONTROLLER/PLAN / fw77_find_source
+   4098 | fw77_env                        | MODULE CONTROLLER/PLAN / fw77_env
+   4099 | fw77_int                        | MODULE CONTROLLER/PLAN / fw77_int
+   4104 | fw77_stamp                      | MODULE CONTROLLER/PLAN / fw77_stamp
+   4105 | fw77_save_csv                   | MODULE CONTROLLER/PLAN / fw77_save_csv
+   4110 | fw77_defaults                   | MODULE CONTROLLER/PLAN / fw77_defaults
+   4120 | fw77_plan                       | PLAN-01 COMPUTATIONAL COMPLETENESS
+   4151 | fw77_benchmark                  | MODULE CONTROLLER/PLAN / fw77_benchmark
+   4180 | fw77_require_budget             | MODULE CONTROLLER/PLAN / fw77_require_budget
+   4198 | fw77_post                       | MODULE CONTROLLER/PLAN / fw77_post
+   4220 | fw77_main                       | MODULE CONTROLLER/PLAN / fw77_main
+   4245 | fw78_env                        | MODULE CONTROLLER/GATES / fw78_env
+   4246 | fw78_stage                      | MODULE CONTROLLER/GATES / fw78_stage
+   4247 | fw78_path                       | MODULE CONTROLLER/GATES / fw78_path
+   4253 | fw78_dir                        | MODULE CONTROLLER/GATES / fw78_dir
+   4263 | fw78_report                     | MODULE CONTROLLER/GATES / fw78_report
+   4277 | fw78_gate                       | MODULE CONTROLLER/GATES / fw78_gate
+   4283 | fw78_math_preflight             | MODULE CONTROLLER/GATES / fw78_math_preflight
+   4315 | fw78_scope_preflight            | MODULE CONTROLLER/GATES / fw78_scope_preflight
+   4329 | fw69_truth                      | DESIGN-04 POPULATION REFERENCE TRUTH
+   4341 | fw78_checkpoint_sample          | MODULE CONTROLLER/GATES / fw78_checkpoint_sample
+   4352 | fw69_pool                       | ENGINEERING-01 SIGNED PARALLEL CHECKPOINTS
+   4382 | fw69_mc_tables                  | MC-07 EXACT REPORTED PERFORMANCE DEFINITIONS
+   4402 | fw69_boot_tables                | CI-02 VALIDITY AND COVERAGE BY DESIGN
+   4425 | fw78_final_review               | MODULE CONTROLLER/GATES / fw78_final_review
+   4445 | fw78_main                       | MODULE CONTROLLER/GATES / fw78_main
+   4484 | fw79_env                        | MODULE CONTROLLER/GATES / fw79_env
+   4485 | fw79_stage                      | MODULE CONTROLLER/GATES / fw79_stage
+   4486 | fw79_source                     | MODULE CONTROLLER/GATES / fw79_source
+   4487 | fw79_audit_dir                  | MODULE CONTROLLER/GATES / fw79_audit_dir
+   4495 | fw79_event                      | MODULE CONTROLLER/GATES / fw79_event
+   4509 | fw79_assert                     | MODULE CONTROLLER/GATES / fw79_assert
+   4514 | fw79_session_snapshot           | MODULE CONTROLLER/GATES / fw79_session_snapshot
+   4524 | fw79_pre                        | MODULE CONTROLLER/GATES / fw79_pre
+   4553 | fw79_diag                       | MODULE CONTROLLER/GATES / fw79_diag
+   4574 | fw79_scope_manifest             | MODULE CONTROLLER/GATES / fw79_scope_manifest
+   4595 | fw79_post                       | MODULE CONTROLLER/GATES / fw79_post
+   4633 | fw79_main                       | MODULE CONTROLLER/GATES / fw79_main
+   4681 | fw80_env                        | MODULE BENCHMARK/CORES / fw80_env
+   4682 | fw80_source_path                | MODULE BENCHMARK/CORES / fw80_source_path
+   4692 | fw80_dir                        | MODULE BENCHMARK/CORES / fw80_dir
+   4704 | fw80_event                      | MODULE BENCHMARK/CORES / fw80_event
+   4716 | fw80_check                      | MODULE BENCHMARK/CORES / fw80_check
+   4721 | fw80_workbook                   | MODULE BENCHMARK/CORES / fw80_workbook
+   4739 | fw80_thread_cap                 | MODULE BENCHMARK/CORES / fw80_thread_cap
+   4744 | fw80_hardware                   | MODULE BENCHMARK/CORES / fw80_hardware
+   4754 | fw80_bench_task                 | MODULE BENCHMARK/CORES / fw80_bench_task
+   4762 | fw80_bench_jobs                 | MODULE BENCHMARK/CORES / fw80_bench_jobs
+   4768 | fw80_bench_signature            | MODULE BENCHMARK/CORES / fw80_bench_signature
+   4775 | fw80_parity                     | MODULE BENCHMARK/CORES / fw80_parity
+   4787 | fw80_refresh_plan               | MODULE BENCHMARK/CORES / fw80_refresh_plan
+   4805 | fw80_core_benchmark             | ENGINEERING-07 CORE CHOICE + PARITY
+   4909 | fw80_select_cores               | MODULE BENCHMARK/CORES / fw80_select_cores
+   4931 | fw80_smoke_gate                 | MODULE BENCHMARK/CORES / fw80_smoke_gate
+   4942 | fw80_pre                        | MODULE BENCHMARK/CORES / fw80_pre
+   4966 | fw80_after                      | MODULE BENCHMARK/CORES / fw80_after
+   4996 | fw80_main                       | MODULE BENCHMARK/CORES / fw80_main
+   5030 | fw81_env                        | MODULE BENCHMARK/CORES / fw81_env
+   5031 | fw81_capture                    | MODULE BENCHMARK/CORES / fw81_capture
+   5033 | fw80_source_path                | MODULE BENCHMARK/CORES / fw80_source_path
+   5039 | fw81_root                       | MODULE BENCHMARK/CORES / fw81_root
+   5047 | fw81_log                        | MODULE BENCHMARK/CORES / fw81_log
+   5059 | fw81_require                    | MODULE BENCHMARK/CORES / fw81_require
+   5065 | fw81_bench_jobs                 | MODULE BENCHMARK/CORES / fw81_bench_jobs
+   5073 | fw81_bench_task                 | MODULE BENCHMARK/CORES / fw81_bench_task
+   5082 | fw81_parity                     | MODULE BENCHMARK/CORES / fw81_parity
+   5099 | fw81_benchmark                  | MODULE BENCHMARK/CORES / fw81_benchmark
+   5181 | fw80_select_cores               | MODULE BENCHMARK/CORES / fw80_select_cores
+   5186 | fw81_pre                        | MODULE BENCHMARK/CORES / fw81_pre
+   5203 | fw81_post                       | MODULE BENCHMARK/CORES / fw81_post
+   5246 | fw81_main                       | MODULE BENCHMARK/CORES / fw81_main
+   5262 | fw82_env                        | MODULE SIGNED-QA / fw82_env
+   5264 | fw82_dir                        | MODULE SIGNED-QA / fw82_dir
+   5271 | fw82_log                        | MODULE SIGNED-QA / fw82_log
+   5282 | fw82_gate                       | MODULE SIGNED-QA / fw82_gate
+   5287 | fw82_signature                  | GATE-01 SIGNED INPUTS
+   5296 | fw82_stamp_file                 | MODULE SIGNED-QA / fw82_stamp_file
+   5297 | fw82_mark                       | MODULE SIGNED-QA / fw82_mark
+   5304 | fw82_stamped                    | MODULE SIGNED-QA / fw82_stamped
+   5312 | fw69_qa                         | QA-01B LATE QA OVERRIDE
+   5327 | fw82_parity                     | MODULE SIGNED-QA / fw82_parity
+   5339 | fw82_core_benchmark             | MODULE SIGNED-QA / fw82_core_benchmark
+   5458 | fw82_stage_pre                  | MODULE SIGNED-QA / fw82_stage_pre
+   5482 | fw82_paper_gate                 | MODULE SIGNED-QA / fw82_paper_gate
+   5523 | fw82_stage_post                 | MODULE SIGNED-QA / fw82_stage_post
+   5552 | fw82_main                       | MODULE SIGNED-QA / fw82_main
+   5593 | fw83_settings                   | MF-01 [INTEGRATION] FINITE POPULATION SAMPLING
+   5602 | fw83_grid_gate                  | GATE-02 COMPLETE STUDY COVERAGE
+   5618 | fw83_sample                     | MF-02 RANDOM PILOT SELECTION
+   5622 | fw83_holdout                    | MF-03 INDEPENDENT HOLDOUT SELECTION
+   5627 | fw83_low_one                    | MF-04 [LIMITATION] LOW-FIDELITY WORKING CI PROXY
+   5638 | fw83_low_design                 | MF-05 EXACT LOW-FIDELITY CACHED POINTS
+   5666 | fw83_high_one                   | MF-06 BOOTSTRAP HIGH-FIDELITY DEFINITION
+   5696 | fw83_m1                         | MF-07 [ADAPTATION] ADAPTIVE HOLDOUT ALLOCATION
+   5705 | fw83_mf_metric                  | MF-08 [INTEGRATION] FINITE-POPULATION HF CORRECTION
+   5712 | fw83_design_results             | MF-09 JOINT VS CONDITIONAL COVERAGE
+   5758 | fw83_selftest                   | MF-10 FINITE POPULATION UNIT TEST
+   5784 | fw83_smoke_pipeline             | MF-11 END-TO-END INTEGRATION SMOKE
+   5829 | fw83_manuscript                 | REPORTING-02 ADEMP TABLES AND SCIENTIFIC REVIEW
+   5876 | fw83_config_full                | FULL-01 ACTUAL SIGNED FULL SETTINGS
+   5930 | fw83_full                       | FULL-02 EXECUTION GRAPH AND PUBLICATION LIMITS
+   6086 | fw84_root                       | MODULE MF-AUDIT / fw84_root
+   6090 | fw84_path                       | MODULE MF-AUDIT / fw84_path
+   6091 | fw84_log                        | MODULE MF-AUDIT / fw84_log
+   6102 | fw84_full_grid                  | MODULE MF-AUDIT / fw84_full_grid
+   6113 | fw84_pre                        | MODULE MF-AUDIT / fw84_pre
+   6137 | fw83_matrix_h                   | MF-06B HIGH-FIDELITY MATRIX OVERRIDE
+   6158 | fw84_post_mf                    | QA-04 HIGH FIDELITY OUTPUT AUDIT
+   6223 | fw84_main                       | MODULE MF-AUDIT / fw84_main
+   6246 | fw85_root                       | MODULE MATH-QA / fw85_root
+   6250 | fw85_write                      | MODULE MATH-QA / fw85_write
+   6255 | fw85_gate                       | MODULE MATH-QA / fw85_gate
+   6265 | fw85_expected_grid              | MODULE MATH-QA / fw85_expected_grid
+   6270 | fw85_keys                       | MODULE MATH-QA / fw85_keys
+   6275 | fw85_actual_grid                | MODULE MATH-QA / fw85_actual_grid
+   6291 | fw85_math_test                  | QA-05 PROBABILITY AND MATH TESTS
+   6321 | fw85_time_plan                  | MODULE MATH-QA / fw85_time_plan
+   6366 | fw85_budget_gate                | MODULE MATH-QA / fw85_budget_gate
+   6390 | fw85_output_audit               | MODULE MATH-QA / fw85_output_audit
+   6447 | fw85_main                       | MODULE MATH-QA / fw85_main
+   6481 | fw86_root                       | MODULE TIME-GATE / fw86_root
+   6483 | fw86_csv                        | MODULE TIME-GATE / fw86_csv
+   6485 | fw86_gate                       | MODULE TIME-GATE / fw86_gate
+   6495 | fw86_fingerprint                | REPRODUCIBILITY-03 GATE FINGERPRINT
+   6504 | fw86_grid_check                 | MODULE TIME-GATE / fw86_grid_check
+   6523 | fw86_mc_bench                   | MODULE TIME-GATE / fw86_mc_bench
+   6595 | fw85_time_plan                  | MODULE MATH-QA / fw85_time_plan
+   6644 | fw85_budget_gate                | MODULE MATH-QA / fw85_budget_gate
+   6664 | fw86_main                       | MODULE TIME-GATE / fw86_main
+   6693 | fw87_root                       | MODULE FULL-GATE / fw87_root
+   6697 | fw87_csv                        | MODULE FULL-GATE / fw87_csv
+   6701 | fw87_gate                       | MODULE FULL-GATE / fw87_gate
+   6712 | fw87_qa_preflight               | QA-06 SCIENTIFIC EXECUTION DEPENDENCIES
+   6753 | fw87_time_envelope              | MODULE FULL-GATE / fw87_time_envelope
+   6806 | fw87_manuscript_audit           | MODULE FULL-GATE / fw87_manuscript_audit
+   6853 | fw87_main                       | MODULE FULL-GATE / fw87_main
+   6882 | fw88_root                       | MODULE PROFILE / fw88_root
+   6884 | fw88_log                        | MODULE PROFILE / fw88_log
+   6895 | fw88_csv                        | MODULE PROFILE / fw88_csv
+   6900 | fw88_math                       | MODULE PROFILE / fw88_math
+   6929 | fw88_profile_file               | MODULE PROFILE / fw88_profile_file
+   6930 | fw88_publication_cfg            | MODULE PROFILE / fw88_publication_cfg
+   6945 | fw99_timed_fit                  | MODULE PROFILE / fw99_timed_fit
+   6976 | fw99_probe_243                  | MODULE PROFILE / fw99_probe_243
+   7000 | fw88_profile                    | ENGINEERING-08 MEASURED COMPUTATIONAL PROFILE
+   7087 | fw88_timing                     | MODULE PROFILE / fw88_timing
+   7148 | fw88_figures                    | MODULE PROFILE / fw88_figures
+   7204 | fw88_full_post                  | MODULE PROFILE / fw88_full_post
+   7215 | fw88_main                       | MODULE PROFILE / fw88_main
+   7250 | fw89_root                       | MODULE MATHEMATICAL-QA / fw89_root
+   7254 | fw89_csv                        | MODULE MATHEMATICAL-QA / fw89_csv
+   7258 | fw89_gate                       | MODULE MATHEMATICAL-QA / fw89_gate
+   7268 | fw89_preflight                  | MODULE MATHEMATICAL-QA / fw89_preflight
+   7289 | fw89_probability_math           | QA-07 SIGNED PROBABILITY LOGIC
+   7308 | fw89_profile                    | MODULE MATHEMATICAL-QA / fw89_profile
+   7339 | fw89_runtime                    | MODULE MATHEMATICAL-QA / fw89_runtime
+   7408 | fw89_final_audit                | MODULE MATHEMATICAL-QA / fw89_final_audit
+   7446 | fw89_main                       | MODULE MATHEMATICAL-QA / fw89_main
+   7484 | fw90_env                        | MODULE STAGE-ROUTER / fw90_env
+   7487 | fw90_root                       | MODULE STAGE-ROUTER / fw90_root
+   7497 | fw90_event                      | MODULE STAGE-ROUTER / fw90_event
+   7507 | fw90_assert                     | MODULE STAGE-ROUTER / fw90_assert
+   7513 | fw90_input_check                | MODULE STAGE-ROUTER / fw90_input_check
+   7549 | fw90_save_error                 | MODULE STAGE-ROUTER / fw90_save_error
+   7564 | fw90_execute                    | CONTROLLER-01 SEPARATE STAGES
+   7613 | fw93_root                       | MODULE INPUT/EXECUTION / fw93_root
+   7622 | fw93_event                      | MODULE INPUT/EXECUTION / fw93_event
+   7633 | fw93_check                      | MODULE INPUT/EXECUTION / fw93_check
+   7639 | fw93_excel                      | CONTROLLER-02 INPUT WORKBOOK CHECK
+   7663 | fw93_xlsx_qa                    | MODULE INPUT/EXECUTION / fw93_xlsx_qa
+   7706 | fw93_scope                      | MODULE INPUT/EXECUTION / fw93_scope
+   7722 | fw93_run                        | MODULE INPUT/EXECUTION / fw93_run
+   7813 | fw93_menu                       | MODULE INPUT/EXECUTION / fw93_menu
+   7832 | fw94_logdir                     | MODULE INPUT/EXECUTION / fw94_logdir
+   7841 | fw94_log                        | MODULE INPUT/EXECUTION / fw94_log
+   7852 | fw94_gate                       | MODULE INPUT/EXECUTION / fw94_gate
+   7857 | fw94_is_excel                   | MODULE INPUT/EXECUTION / fw94_is_excel
+   7866 | fw94_register_excel             | MODULE INPUT/EXECUTION / fw94_register_excel
+   7894 | fw94_excel_qa                   | MODULE INPUT/EXECUTION / fw94_excel_qa
+   7929 | fw94_syntax_check               | MODULE INPUT/EXECUTION / fw94_syntax_check
+   7937 | fw94_grid_qa                    | CONTROLLER-03 GRID PROTECTION
+   7943 | fw94_run                        | MODULE INPUT/EXECUTION / fw94_run
+   8011 | fw94_menu                       | MODULE INPUT/EXECUTION / fw94_menu
+   8031 | fw95_logdir                     | MODULE PREFLIGHT/EXECUTION / fw95_logdir
+   8040 | fw95_log                        | MODULE PREFLIGHT/EXECUTION / fw95_log
+   8051 | fw95_gate                       | MODULE PREFLIGHT/EXECUTION / fw95_gate
+   8057 | fw95_xlsx                       | MODULE PREFLIGHT/EXECUTION / fw95_xlsx
+   8063 | fw95_register_excel             | MODULE PREFLIGHT/EXECUTION / fw95_register_excel
+   8083 | fw95_parse                      | MODULE PREFLIGHT/EXECUTION / fw95_parse
+   8090 | fw95_data_qa                    | CONTROLLER-04 DATA QA
+   8116 | fw95_preflight                  | MODULE PREFLIGHT/EXECUTION / fw95_preflight
+   8132 | fw95_run                        | MODULE PREFLIGHT/EXECUTION / fw95_run
+   8174 | fw95_menu                       | MODULE PREFLIGHT/EXECUTION / fw95_menu
+   8185 | fw96_run                        | MODULE LAUNCHER / fw96_run
+   8186 | fw96_menu                       | MODULE LAUNCHER / fw96_menu
+   8196 | fw97_run                        | MODULE LAUNCHER / fw97_run
+   8197 | fw97_menu                       | MODULE LAUNCHER / fw97_menu
+   8198 | fw98_run                        | MODULE LAUNCHER / fw98_run
+   8199 | fw98_menu                       | MODULE LAUNCHER / fw98_menu
+   8210 | fw95_register_excel             | CONTROLLER-INPUT PRE-V101 WRAPPER
+   8216 | fw100_effective_scope           | CONTROLLER-05 PILOT VS FULL SCOPE
+   8224 | fw100_scope_selftest            | MODULE SCOPE-ROUTER / fw100_scope_selftest
+   8235 | fw95_run                        | MODULE PREFLIGHT/EXECUTION / fw95_run
+   8250 | fw100_run                       | MODULE SCOPE-ROUTER / fw100_run
+   8251 | fw100_menu                      | MODULE SCOPE-ROUTER / fw100_menu
+   8261 | fw95_register_excel             | CONTROLLER-INPUT V102 WORKBOOK PRIORITY
+   8268 | fw101_run                       | CONTROLLER-06 EXPLICIT APPROVAL
+   8286 | fw101_signed                    | MODULE APPROVAL / fw101_signed
+   8301 | fw101_pipeline                  | CONTROLLER-07 SIGNED STAGED PIPELINE
+   8330 | fw101_menu                      | MODULE APPROVAL / fw101_menu
+   8344 | fw101_approval_selftest         | MODULE APPROVAL / fw101_approval_selftest
+   8359 | fw102_forecast_files            | MODULE TIME-GATE / fw102_forecast_files
+   8364 | fw102_forecast_valid            | CONTROLLER-08 MEASURED TIME SIGNATURE
+   8393 | fw102_require_two_phase         | CONTROLLER-09 SIGNED TWO-PHASE GATE
+   8417 | fw101_run                       | CONTROLLER-09B FINAL FULL APPROVAL OVERRIDE
+   8423 | fw102_run                       | MODULE TIME-GATE / fw102_run
+   8425 | fw102_pipeline                  | CONTROLLER-10 FULL PIPELINE ENTRYPOINT
+   8427 | fw102_menu                      | MODULE TIME-GATE / fw102_menu
+   8440 | fw102_controller_selftest       | MODULE TIME-GATE / fw102_controller_selftest

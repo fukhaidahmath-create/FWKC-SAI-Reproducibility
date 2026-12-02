@@ -1,0 +1,245 @@
+# FWKC V48 FULL GRID -- independent extension of V47.1, not historical v102 replay.
+# R >= 4.1, base R only. Four PSOCK workers; Windows-compatible.
+# Stage SMOKE (1 outer replication per design) or FAST (1000 per design).
+# Grid FULL crosses all historical and targeted size/site plans and all manuscript
+# prevalence levels plus .05. CORE is the six historical sizes and P=.05,.1,...,.9.
+# HIST: new simulation under S7-S8 (5 mechanisms, 6 sizes, 9 P); not v102 replay.
+# All 121 weights C=0:120/120 are evaluated on each generated dataset. No bootstrap.
+# Optional FWKC_REPS overrides outer count (separate config/output directory).
+# Outputs: per-design atomic block checkpoints, per-design CSV summaries, combined
+# results. Each checkpoint holds every replicate's theta, covariance and diagnostics.
+# No historical Excel results overwritten. Do not run two copies of the same run.
+# Stage and grid have separate folders. No need to install packages.
+# FWKC_DETAIL=1 optionally exports replicate CSVs; all details always saved as RDS.
+# V47 FULL/CORE and HIST use different independent seed streams.
+# Wald all-weights coverage is a diagnostic, not a simultaneous nominal procedure.
+# The historical reconstruction does not implement all 13 historical estimators or HF correction.
+# Oracle m in HIST is numerical quadrature over the unobserved patient effect.
+local({
+main <- function(){
+ version <- 'V48-grid-2'; stage <- toupper(Sys.getenv('FWKC_STAGE','SMOKE'))
+ grid <- toupper(Sys.getenv('FWKC_GRID','FULL'))
+ stopifnot(stage %in% c('SMOKE','FAST'),grid %in% c('CORE','FULL','HIST'))
+ B <- as.integer(Sys.getenv('FWKC_REPS',if(stage=='SMOKE') '1' else '1000'))
+ stopifnot(length(B)==1L,!is.na(B),B>=1L,B<=9999L)
+ block <- 25L; cores <- 4L; seed0 <- if(grid=='HIST')20270101L else if(grid=='CORE')20280101L else 20261128L; eps <- .005; alpha <- .05
+ w <- (0:120)/120; mid <- 61L
+ modes <- c('oracle_both','oracle_e_wrong_m','oracle_m_wrong_e','fitted_both_correct_family','fitted_correct_m_wrong_e','fitted_wrong_m_correct_e','fitted_both_wrong','IPW_oracle_e')
+ mode_alias<-setNames(modes,modes)
+ if(grid=='HIST'){modes<-c('oracle_both','oracle_e_restricted_m','oracle_m_restricted_e','fitted_both_richer','fitted_richer_m_restricted_e','fitted_restricted_m_richer_e','fitted_both_restricted','IPW_oracle_e');names(mode_alias)<-modes}
+ targets <- c('K1','KA','DELTA'); rad <- c('Wald','chi','t')
+ # Equal-size clusters, historical counts: 10 if n<500, 25 otherwise.
+ plans <- data.frame(n=c(30L,50L,100L,200L,500L,1000L),G=c(10L,10L,10L,10L,25L,25L),plan='historical_size')
+ # Additional sample-size/site-count pairs from S6 table and V47.1.
+ # G=n represents independent participants (one site effect draw per participant).
+ if(grid=='FULL') plans <- rbind(plans,data.frame(n=c(400L,1200L,1200L,1500L,1200L,1800L,2400L),G=c(10L,30L,10L,30L,1200L,1800L,2400L),plan=c('V47','V47','S6_cluster','S6_cluster','S6_independent','S6_independent','S6_independent')))
+ P <- if(grid=='FULL')sort(unique(c(.03,.05,.25,(1:9)/10)))else c(.05,(1:9)/10)
+ if(grid=='HIST'){
+   P<-(1:9)/10
+   mechanisms<-data.frame(DGM=c('BASE','IID','HIGH_CLUSTER','STRONG_PAIR','LOW_RETEST'),sd_site=c(.35,0,.80,.35,.35),sd_latent=c(.70,0,.70,1.20,.70),shift=c(0,0,0,0,-1.5))
+   design<-merge(merge(plans,mechanisms,by=NULL),data.frame(p=P),by=NULL);design$low<-design$DGM=='LOW_RETEST';design$mnar<-FALSE
+ }else{design <- merge(plans,expand.grid(p=P,low=c(FALSE,TRUE),mnar=c(FALSE,TRUE),KEEP.OUT.ATTRS=FALSE),by=NULL);design$DGM<-'V47';design$sd_site<-1;design$sd_latent<-0;design$shift<-NA_real_}
+ design <- design[order(design$n,design$G,design$p,design$DGM,design$low,design$mnar),];rownames(design)<-NULL;design$id<-seq_len(nrow(design));design$P<-design$p
+ stopifnot(all(design$n%%design$G==0),!anyDuplicated(design[c('n','G','p','DGM','low','mnar')]))
+ ensure <- function(p){p<-path.expand(p);if(!dir.exists(p))dir.create(p,recursive=TRUE,showWarnings=FALSE);if(!dir.exists(p))stop('Cannot create ',p);p<-normalizePath(p,winslash='/',mustWork=TRUE);f<-tempfile(tmpdir=p);if(!file.create(f))stop('Cannot write ',p);unlink(f);p}
+ root<-Sys.getenv('FWKC_OUT','');if(!nzchar(root)){base<-Sys.getenv('LOCALAPPDATA','');if(!nzchar(base)||!dir.exists(base))base<-path.expand('~');root<-file.path(base,'FWKC_V48_results')}
+ out<-ensure(file.path(root,grid,paste0(stage,'_',B)));cp<-ensure(file.path(out,'checkpoints')); summaries<-ensure(file.path(out,'design_summaries'))
+ export_detail<-identical(Sys.getenv('FWKC_DETAIL','0'),'1')
+ cfg<-list(version=version,stage=stage,grid=grid,B=B,block=block,design=design,weights=w,eps=eps,seed=seed0,modes=modes,targets=targets,rad=rad)
+ atomic <- function(x,path){tmp<-tempfile(tmpdir=dirname(path));saveRDS(x,tmp,compress=TRUE);if(!file.rename(tmp,path)){unlink(tmp);stop('Cannot commit ',path)}}
+ cfgfile<-file.path(out,'config.rds');if(file.exists(cfgfile)){if(!identical(readRDS(cfgfile),cfg))stop('Different checkpoint configuration. Choose a new FWKC_OUT.')}else atomic(cfg,cfgfile)
+ write.csv(design,file.path(out,'design.csv'),row.names=FALSE);capture.output(sessionInfo(),file=file.path(out,'sessionInfo.txt'))
+ cat('Output:',out,'\nDesigns:',nrow(design),' outer datasets:',nrow(design)*B,'\n');flush.console()
+    first <- function(x,z,d) plogis(-2+3*d+.4*x+.3*z)
+    prob <- function(x,z,d) plogis(-.8+1.4*d+.7*x+.8*sin(2*x)+.4*z)
+    prop <- function(x,z,d,low) plogis(ifelse(low,-2,-.3)+.5*d-.5*x+.7*cos(2*x)+.3*z)
+    # Gauss-Hermite quadrature for independent standard-normal x and site z.
+    gh <- function(k){J<-matrix(0,k,k); J[cbind(1:(k-1),2:k)]<-sqrt(1:(k-1)); J<-J+t(J); e<-eigen(J,symmetric=TRUE); list(x=e$values,w=e$vectors[1,]^2)}
+    truth <- function(p,k=80L){g<-gh(k); x<-rep(g$x,each=k);z<-rep(g$x,k); wt<-as.vector(outer(g$w,g$w)); avg<-function(a) sum(wt*a); c(p,p*avg(first(x,z,1)),(1-p)*avg(first(x,z,0)),p*avg((1-first(x,z,1))*prob(x,z,1)),(1-p)*avg((1-first(x,z,0))*prob(x,z,0)))}
+    curve <- function(th,ww=w){
+      p<-th[1]; q<-c(th[2]+th[3],sum(th[2:5])); r<-c(th[2],th[2]+th[4]); A<-outer(ww,p*(1-q))+outer(1-ww,(1-p)*q); N<-r-p*q
+      good<-is.finite(A[,1]) & is.finite(A[,2]) & A[,1]>1e-10 & A[,2]>1e-10
+      y<-rep(NA_real_,length(ww)); y[good]<-N[2]/A[good,2]-N[1]/A[good,1]
+      list(y=y,A=A,q=q,r=r,N=N)
+    }
+    gradient <- function(th,ww=w){ # analytic quotient rule, no finite differences
+      p<-th[1]; Q<-rbind(c(0,1,1,0,0),c(0,1,1,1,1)); R<-rbind(c(0,1,0,0,0),c(0,1,0,1,0)); P<-c(1,0,0,0,0); a<-curve(th,ww)
+      gg<-lapply(1:2,function(j){dn<-R[j,]-a$q[j]*P-p*Q[j,]; da<-outer(ww-a$q[j],P)+outer(1-ww-p,Q[j,]); outer(1/a$A[,j],dn)-da*as.vector(a$N[j]/a$A[,j]^2)})
+      gg[[2]]-gg[[1]]
+    }
+    beta <- function(th){p<-th[1];a<-th[2];b<-th[3];u<-th[4];v<-th[5];c((1-p)*(b*u-a*v),a*v-b*u-p^2*(u+v)+p*u)}
+    betaJ <- function(th){p<-th[1];a<-th[2];b<-th[3];u<-th[4];v<-th[5];rbind(c(a*v-b*u,-(1-p)*v,(1-p)*u,(1-p)*b,-(1-p)*a),c(u-2*p*(u+v),v,-u,p-p^2-b,a-p^2))}
+    getroot <- function(th){b<-beta(th); if(!all(is.finite(b))||abs(b[2])<1e-12) return(NA_real_); c0<--b[1]/b[2]; if(c0<0||c0>1||!is.finite(curve(th,c0)$y)) return(NA_real_);c0}
+    feasible <- function(t) all(is.finite(t)) && all(c(t[2:5],t[1]-t[2]-t[4],1-t[1]-t[3]-t[5])>=-1e-10)
+    # S7-S8 from Supplement S2.1, conditional independence given latent U.
+    # True nuisance m integrates U conditional on T1=0 (U is not supplied to learners).
+    hist_a <- function(p,sd_site,k=60L){g<-gh(k);sd<-sqrt(.2^2+(.35*sd_site)^2);uniroot(function(a)sum(g$w*plogis(a+sd*g$x))-p,c(-30,30),tol=1e-12)$root}
+    hist_first <- function(x,z,U,d)plogis(qlogis(ifelse(d==1,.75,.14))+.4*x+.4*z+U)
+    hist_second <- function(x,z,U,d)plogis(qlogis(ifelse(d==1,.83,.12))+.3*x+.45*z+U)
+    hist_truth <- function(D,k=24L){g<-gh(k);i<-expand.grid(ix=seq_len(k),iz=seq_len(k),iu=seq_len(k),KEEP.OUT.ATTRS=FALSE);x<-g$x[i$ix];z<-D$sd_site*g$x[i$iz];U<-D$sd_latent*g$x[i$iu];wt<-g$w[i$ix]*g$w[i$iz]*g$w[i$iu];pr<-plogis(hist_a(D$p,D$sd_site)+.2*x+.35*z);f1<-hist_first(x,z,U,1);f0<-hist_first(x,z,U,0);s1<-hist_second(x,z,U,1);s0<-hist_second(x,z,U,0);c(sum(wt*pr),sum(wt*pr*f1),sum(wt*(1-pr)*f0),sum(wt*pr*(1-f1)*s1),sum(wt*(1-pr)*(1-f0)*s0))}
+    gh_latent<-gh(24L)
+    hist_m <- function(x,z,d,sd_latent){g<-gh_latent;f<-plogis(outer(qlogis(ifelse(d==1,.75,.14))+.4*x+.4*z,sd_latent*g$x,'+'));s<-plogis(outer(qlogis(ifelse(d==1,.83,.12))+.3*x+.45*z,sd_latent*g$x,'+'));drop(((1-f)*s)%*%g$w)/drop((1-f)%*%g$w)}
+    truth_key<-function(D)paste(D$DGM,format(D$p,digits=12,trim=TRUE),sep=':')
+    make <- function(D){
+      n<-D$n; stopifnot(n%%D$G==0); msite<-n%/%D$G; site<-rep(seq_len(D$G),each=msite); z<-rep(rnorm(D$G,sd=D$sd_site),each=msite); x<-rnorm(n)
+      if(D$DGM!='V47'){
+        d<-rbinom(n,1,plogis(alpha_map[[truth_key(D)]]+.2*x+.35*z));U<-rnorm(n,sd=D$sd_latent);t1<-rbinom(n,1,hist_first(x,z,U,d));t2<-rbinom(n,1,hist_second(x,z,U,d));m<-hist_m(x,z,d,D$sd_latent);e<-pmax(.05,pmin(.95,plogis(D$shift+.35*x)));R<-ifelse(t1==0,rbinom(n,1,e),0);return(data.frame(site,fold=site%%2,x,z,d,t1,m,e,R,y=ifelse(R==1,t2,NA_real_),t2_complete=t2))
+      };d<-rbinom(n,1,D$p)
+      t1<-rbinom(n,1,first(x,z,d)); m<-prob(x,z,d); e0<-prop(x,z,d,D$low);t2<-rbinom(n,1,m)
+      e1<-if(D$mnar) plogis(qlogis(e0)+1.2) else e0
+      e_true<-(1-m)*e0+m*e1 # actual marginal observation probability, even under MNAR
+      R<-ifelse(t1==0,rbinom(n,1,ifelse(t2==1,e1,e0)),0)
+      data.frame(site,fold=site%%2,x,z,d,t1,m,e=e_true,R,y=ifelse(R==1,t2,NA_real_),t2_complete=t2)
+    }
+    # Fit both nuisance families once per fold, then reuse across estimator variants.
+    # Tiny ridge penalty stabilizes separation; this is a fitted family, not an oracle.
+    features <- function(a,kind,correct){
+      if(grid=='HIST'){if(kind=='e')return(if(correct)cbind(1,a$x)else cbind(1,a$d));return(if(correct)cbind(1,a$d,a$x,a$z,a$x^2,a$z^2,a$d*a$x,a$d*a$z)else cbind(1,a$d))}
+      X<-cbind(1,a$d,a$x,a$z);if(correct) X<-cbind(X,if(kind=='m') sin(2*a$x) else cos(2*a$x));X
+    }
+    fitpred <- function(tr,te,response,kind,correct){
+      if(nrow(tr)==0L) return(rep(NA_real_,nrow(te)))
+      X<-features(tr,kind,correct); Z<-features(te,kind,correct);y<-tr[[response]]; fw<-if('bw' %in% names(tr))tr$bw else rep(1,length(y))
+      if(!nrow(X)||any(!is.finite(y))) return(rep(NA_real_,nrow(Z)))
+      b<-rep(0,ncol(X)); pen<-rep(.001,length(b)); old<-Inf
+      obj<-function(b){eta<-drop(X%*%b);sum(fw*(pmax(eta,0)+log1p(exp(-abs(eta)))-y*eta))+sum(pen*b*b)/2}
+      for(it in 1:60){
+        eta<-drop(X%*%b); mu<-plogis(eta); g<-drop(crossprod(X,fw*(mu-y)))+pen*b
+        if(max(abs(g))<1e-7) return(plogis(drop(Z%*%b)))
+        Hs<-crossprod(X,X*as.vector(fw*mu*(1-mu)))+diag(pen); step<-tryCatch(solve(Hs,g),error=function(e) rep(NA_real_,length(b)))
+        if(any(!is.finite(step))) break
+        old<-obj(b); fac<-1; repeat{nb<-b-fac*step;if(obj(nb)<=old+1e-10||fac<1e-7)break;fac<-fac/2}
+        if(max(abs(nb-b))<1e-7) return(plogis(drop(Z%*%nb))); b<-nb
+      }
+      if(max(abs(drop(crossprod(X,fw*(plogis(drop(X%*%b))-y)))+pen*b))<1e-5) return(plogis(drop(Z%*%b)))
+      rep(NA_real_,nrow(Z))
+    }
+    predict_all <- function(a,only_correct=FALSE){
+      n<-nrow(a); ans<-list(mc=rep(NA_real_,n),mw=rep(NA_real_,n),ec=rep(NA_real_,n),ew=rep(NA_real_,n));
+      for(f in 0:1){te<-which(a$fold==f & a$t1==0); if(!length(te))next; tr<-a[a$fold!=f & a$t1==0,,drop=FALSE]; obs<-tr[tr$R==1,,drop=FALSE]; tt<-a[te,,drop=FALSE];
+        ans$mc[te]<-fitpred(obs,tt,'y','m',TRUE); ans$ec[te]<-fitpred(tr,tt,'R','e',TRUE)
+        if(!only_correct){ans$mw[te]<-fitpred(obs,tt,'y','m',FALSE);ans$ew[te]<-fitpred(tr,tt,'R','e',FALSE)}
+      };ans
+    }
+    score <- function(a,pr,mode){
+      mode<-unname(mode_alias[mode]);stopifnot(length(mode)==1,!is.na(mode))
+      m<-switch(mode,oracle_both=a$m,oracle_e_wrong_m=pr$mw,oracle_m_wrong_e=a$m,fitted_both_correct_family=pr$mc,fitted_correct_m_wrong_e=pr$mc,fitted_wrong_m_correct_e=pr$mw,fitted_both_wrong=pr$mw,IPW_oracle_e=rep(0,nrow(a)))
+      e<-switch(mode,oracle_both=a$e,oracle_e_wrong_m=a$e,oracle_m_wrong_e=pr$ew,fitted_both_correct_family=pr$ec,fitted_correct_m_wrong_e=pr$ew,fitted_wrong_m_correct_e=pr$ec,fitted_both_wrong=pr$ew,IPW_oracle_e=a$e)
+      el<-which(a$t1==0); obs<-which(a$R==1); estimated<-mode %in% c('oracle_m_wrong_e','fitted_both_correct_family','fitted_correct_m_wrong_e','fitted_wrong_m_correct_e','fitted_both_wrong')
+      if(any(!is.finite(m[el]))||any(!is.finite(e[el]))||(!estimated && any(e[el]<=0))) stop('nuisance prediction unavailable')
+      clip<-if(estimated && length(el)) mean(e[el]<eps|e[el]>1-eps) else 0
+      if(estimated)e[el]<-pmax(eps,pmin(1-eps,e[el])) # oracle propensities are never clipped
+      U<-numeric(nrow(a)); U[el]<-m[el];U[obs]<-m[obs]+(a$y[obs]-m[obs])/e[obs]
+      S<-rowsum(cbind(a$d,a$d*a$t1,(1-a$d)*a$t1,a$d*U,(1-a$d)*U),a$site,reorder=TRUE)/(nrow(a)/length(unique(a$site)))
+      list(S=S,clip=clip,m_rmse=if(length(el))sqrt(mean((m[el]-a$m[el])^2))else NA_real_,e_rmse=if(length(el))sqrt(mean((e[el]-a$e[el])^2))else NA_real_)
+    }
+
+    # Reference truths are recomputed separately for V47 and S7 generators.
+    # Under MNAR the fitted-family labels do not imply correct observed-data models.
+    td<-design[!duplicated(design[c('DGM','p')]),,drop=FALSE];keys_truth<-vapply(seq_len(nrow(td)),function(i)truth_key(td[i,]),'')
+    truth_map<-setNames(vector('list',nrow(td)),keys_truth);alpha_map<-setNames(vector('list',nrow(td)),keys_truth);truth_checks<-vector('list',nrow(td))
+    for(i in seq_len(nrow(td))){D<-td[i,];if(grid=='HIST'){th<-hist_truth(D,32L);th2<-hist_truth(D,40L);alpha_map[[i]]<-hist_a(D$p,D$sd_site)}else{th<-truth(D$p);th2<-truth(D$p,100L);alpha_map[i]<-list(NA_real_)};tol<-max(abs(th-th2));stopifnot(tol<1e-6,feasible(th));J<-sapply(1:5,function(j){h<-rep(0,5);h[j]<-1e-6;(curve(th+h)$y-curve(th-h)$y)/2e-6});stopifnot(max(abs(J-gradient(th)))<1e-5);truth_map[[i]]<-th2;truth_checks[[i]]<-data.frame(DGM=D$DGM,P=D$p,quadrature_max_difference=tol,alpha=alpha_map[[i]])}
+    write.csv(do.call(rbind,truth_checks),file.path(out,'truth_checks.csv'),row.names=FALSE)
+    # All three targets, exact analytic quotient gradients, 121 weight values.
+    eval_all <- function(th,V=NULL){
+      p<-th[1]; Q<-rbind(c(0,1,1,0,0),c(0,1,1,1,1)); R<-rbind(c(0,1,0,0,0),c(0,1,0,1,0)); P0<-c(1,0,0,0,0)
+      a<-curve(th); y<-matrix(NA_real_,length(w),3);J<-vector('list',3)
+      for(j in 1:2){ok<-is.finite(a$A[,j])&a$A[,j]>1e-10;y[ok,j]<-a$N[j]/a$A[ok,j];dn<-R[j,]-a$q[j]*P0-p*Q[j,];da<-outer(w-a$q[j],P0)+outer(1-w-p,Q[j,]);J[[j]]<-outer(1/a$A[,j],dn)-da*as.vector(a$N[j]/a$A[,j]^2)}
+      y[,3]<-y[,2]-y[,1];J[[3]]<-J[[2]]-J[[1]];s<-matrix(NA_real_,length(w),3)
+      if(!is.null(V))for(j in 1:3){v<-rowSums((J[[j]]%*%V)*J[[j]]);v[!is.finite(v)|v< -1e-12]<-NA_real_;s[,j]<-sqrt(pmax(0,v))}
+      list(y=y,se=s,A=a$A)
+    }
+    # Save sufficient information for exact re-evaluation at any C without new fits.
+    # No giant 121-row data frame per replication. Each record is one estimator/rep.
+    one <- function(D,b){
+      RNGkind('Mersenne-Twister','Inversion','Rejection');set.seed(seed0+D$id*10000L+b)
+      a<-make(D);pr<-predict_all(a);out<-vector('list',length(modes));
+      cr<-function(i){if(sum(i)<2L||length(unique(a$t1[i]))<2L||length(unique(a$t2_complete[i]))<2L)NA_real_ else cor(a$t1[i],a$t2_complete[i])};r_all<-cr(rep(TRUE,nrow(a)));r_d1<-cr(a$d==1);r_d0<-cr(a$d==0)
+      for(i in seq_along(modes)){
+        mode<-modes[i];err<-'';sc<-tryCatch(score(a,pr,mode),error=function(e){err<<-conditionMessage(e);NULL})
+        th<-rep(NA_real_,5);V<-matrix(NA_real_,5,5);cl<-mr<-er<-NA_real_
+        if(!is.null(sc)){th<-colMeans(sc$S);V<-cov(sc$S)/D$G;cl<-sc$clip;mr<-sc$m_rmse;er<-sc$e_rmse}
+        out[[i]]<-list(rep=b,mode=mode,theta=th,V=V,clip=cl,m_rmse=mr,e_rmse=er,feasible=feasible(th),eligible=sum(a$t1==0),observed=sum(a$R),eligible_D1=sum(a$t1==0&a$d==1),observed_D1=sum(a$R==1&a$d==1),observed_D0=sum(a$R==1&a$d==0),binary_cor=r_all,binary_cor_D1=r_d1,binary_cor_D0=r_d0,realized_p=mean(a$d),message=err)
+      };out
+    }
+    # Coordinate summaries: failure-aware point risk, paired variance, coverage,
+    # MCSE for bias/RMSE, widths incl. median/max per curve, root diagnostics.
+    ratio<-function(a,b)ifelse(b>0,a/b,NA_real_)
+    rootinfo<-function(th,V,rt){b<-beta(th);r<-getroot(th);issued<-FALSE;covered<-FALSE;if(is.finite(rt)&&all(is.finite(th))&&all(is.finite(V))){J<-betaJ(th);x<-c(1,rt);v<-drop(crossprod(x,J%*%V%*%t(J)%*%x));issued<-is.finite(v)&&v>0&&is.finite(curve(th,rt)$y);covered<-issued&&sum(x*b)^2<=qchisq(.95,2)*v};c(root=r,issued=issued,covered=covered)}
+    summarize_design<-function(D,paths){
+      true<-truth_map[[truth_key(D)]];y0<-eval_all(true)$y;rt<-getroot(true)
+      key<-expand.grid(C=w,estimand=targets,method=modes,KEEP.OUT.ATTRS=FALSE,stringsAsFactors=FALSE);K<-nrow(key)
+      A<-matrix(0,K,11);I<-array(0,c(K,3,4)); # count, sum errors, moments etc; coverage by radius
+      nr<-length(modes)*B;di<-vector('list',nr);sim<-matrix(NA_real_,nr*9L,4);idx<-0L
+      qs<-c(qnorm(.975),sqrt(qchisq(.95,5)),sqrt(qchisq(.95,5))*qt(.975,D$G-1)/qnorm(.975))
+      # Refit-independent exact moment errors for DR checks, including u and v.
+      for(path in paths){
+        zz<-readRDS(path);for(re in zz$records)for(z in re){
+          idx<-idx+1L; j<-match(z$mode,modes); ii<-(j-1L)*length(w)*3L+seq_len(length(w)*3L)
+          yy<-matrix(NA_real_,length(w),3);ss<-yy; minA<-NA_real_; rk<-NA_integer_
+          if(all(is.finite(z$theta))&&all(is.finite(z$V))){v<-eval_all(z$theta,z$V);yy<-v$y;ss<-v$se;minA<-min(v$A);rk<-qr(z$V)$rank}
+          ee<-as.vector(yy-y0);se<-as.vector(ss);ok<-is.finite(ee);seok<-ok&is.finite(se)&se>0; e0<-ifelse(ok,ee,0);s0<-ifelse(seok,se,0)
+          A[ii,]<-A[ii,]+cbind(1,ok,e0,e0^2,e0^4,seok,s0,s0^2,ok&z$feasible,ifelse(ok,e0^2,.05),ifelse(ok,e0^2,.10))
+          for(k in seq_along(rad)){
+            hw<-qs[k]*s0;covered<-seok & abs(e0)<=hw
+            I[ii,k,]<-I[ii,k,]+cbind(seok,covered,hw,hw^2)
+            for(t in 1:3){jj<-(t-1L)*length(w)+seq_along(w);issued<-all(seok[jj]);sim[(idx-1L)*9L+(k-1L)*3L+t,]<-c(issued,issued&&all(covered[jj]),if(issued)mean(hw[jj])else NA_real_,if(issued)max(hw[jj])else NA_real_)}
+          }
+          rr<-rootinfo(z$theta,z$V,rt); eM<-z$theta-true
+          di[[idx]]<-data.frame(rep=z$rep,method=z$mode,feasible=z$feasible,clip=z$clip,m_rmse=z$m_rmse,e_rmse=z$e_rmse,eligible=z$eligible,observed=z$observed,eligible_D1=z$eligible_D1,observed_D1=z$observed_D1,observed_D0=z$observed_D0,binary_cor=z$binary_cor,binary_cor_D1=z$binary_cor_D1,binary_cor_D0=z$binary_cor_D0,realized_p=z$realized_p,min_A=minA,rank=rk,root_true=rt,root_est=rr[1],root_issue=as.logical(rr[2]),root_cover=as.logical(rr[3]),p_error=eM[1],a_error=eM[2],b_error=eM[3],u_error=eM[4],v_error=eM[5],message=z$message,row.names=NULL)
+        }
+      }
+      stopifnot(idx==nr,all(A[,1]==B));n<-A[,1];nv<-A[,2];bias<-ratio(A[,3],nv);mse<-ratio(A[,4],nv);esd<-sqrt(pmax(0,ratio(A[,4]-ratio(A[,3]^2,nv),nv-1)))
+      var_sq<-pmax(0,ratio(A[,5]-ratio(A[,4]^2,nv),nv-1));point<-cbind(key,truth=rep(as.vector(y0),length(modes)),attempts=n,valid=nv,failure=1-nv/n,valid_and_feasible_rate=A[,9]/n,bias=bias,rmse=sqrt(mse),empirical_sd=esd,mcse_bias=ratio(esd,sqrt(nv)),mcse_rmse=ratio(sqrt(ratio(var_sq,nv)),2*sqrt(mse)),mean_se=ratio(A[,7],A[,6]),se_to_sd=ratio(ratio(A[,7],A[,6]),esd),risk_lambda_005=A[,10]/n,risk_lambda_010=A[,11]/n)
+      for(k in seq_along(rad)){nm<-rad[k];ni<-I[,k,1];nc<-I[,k,2];p<-nc/n;point[[paste0(nm,'_issuance')]]<-ni/n;point[[paste0(nm,'_joint')]]<-p;point[[paste0(nm,'_conditional')]]<-ratio(nc,ni);point[[paste0(nm,'_halfwidth')]]<-ratio(I[,k,3],ni);point[[paste0(nm,'_mcse')]]<-sqrt(p*(1-p)/n)}
+      d<-do.call(rbind,di);s<-data.frame(rep=rep(d$rep,each=9L),method=rep(d$method,each=9L),estimand=rep(targets,nr*3L),band=rep(rep(rad,each=3L),nr),issue=as.logical(sim[,1]),joint=as.logical(sim[,2]),mean_halfwidth=sim[,3],max_halfwidth=sim[,4])
+      safe_mean<-function(x)if(any(is.finite(x)))mean(x[is.finite(x)])else NA_real_
+      safe_max<-function(x)if(any(is.finite(x)))max(x[is.finite(x)])else NA_real_
+      safe_med<-function(x)if(any(is.finite(x)))median(x[is.finite(x)])else NA_real_
+      sm<-do.call(rbind,lapply(split(s,list(s$method,s$estimand,s$band),drop=TRUE),function(x){p<-mean(x$joint);ci<-binom.test(sum(x$joint),nrow(x))$conf.int;data.frame(method=x$method[1],estimand=x$estimand[1],band=x$band[1],attempts=nrow(x),issuance=mean(x$issue),joint=p,conditional=ratio(sum(x$joint),sum(x$issue)),mcse=sqrt(p*(1-p)/nrow(x)),mc_lower=ci[1],mc_upper=ci[2],mean_halfwidth=safe_mean(x$mean_halfwidth),median_halfwidth=safe_med(x$mean_halfwidth),max_halfwidth=safe_max(x$max_halfwidth))}))
+      ds<-do.call(rbind,lapply(split(d,d$method),function(x){rr<-is.finite(x$root_true);data.frame(method=x$method[1],attempts=nrow(x),feasible=mean(x$feasible),mean_clip=safe_mean(x$clip),mean_m_rmse=safe_mean(x$m_rmse),mean_e_rmse=safe_mean(x$e_rmse),mean_u_error=safe_mean(x$u_error),mean_v_error=safe_mean(x$v_error),u_rmse=sqrt(safe_mean(x$u_error^2)),v_rmse=sqrt(safe_mean(x$v_error^2)),rank_deficient=mean(is.na(x$rank)|x$rank<5),mean_min_A=safe_mean(x$min_A),min_A=if(any(is.finite(x$min_A)))min(x$min_A,na.rm=TRUE)else NA_real_,root_evaluable=sum(rr),root_joint=ratio(sum(x$root_cover[rr]),sum(rr)),root_issue=ratio(sum(x$root_issue[rr]),sum(rr)),mean_observed_D1=safe_mean(x$observed_D1),mean_observed_D0=safe_mean(x$observed_D0),mean_realized_p=safe_mean(x$realized_p),mean_binary_cor=safe_mean(x$binary_cor),mean_binary_cor_D1=safe_mean(x$binary_cor_D1),mean_binary_cor_D0=safe_mean(x$binary_cor_D0))}))
+      # Paired coverage differences on identical datasets, by target and radius.
+      pr<-do.call(rbind,lapply(split(s,list(s$estimand,s$band),drop=TRUE),function(x){ref<-x[x$method=='IPW_oracle_e',];do.call(rbind,lapply(setdiff(modes,'IPW_oracle_e'),function(m){z<-merge(x[x$method==m,],ref,by='rep',suffixes=c('_m','_r'));dc<-as.numeric(z$joint_m)-as.numeric(z$joint_r);data.frame(method=m,reference='IPW_oracle_e',estimand=x$estimand[1],band=x$band[1],attempts=nrow(z),coverage_difference=mean(dc),mcse=sd(dc)/sqrt(length(dc)))}))}))
+      add<-function(x)data.frame(D[rep(1,nrow(x)),,drop=FALSE],x,row.names=NULL,check.names=FALSE)
+      # D contains P as p; explicit C column; each design appears with all keys.
+      list(weight=add(point),simultaneous=add(sm),diagnostics=add(ds),paired=add(pr),rep_diagnostics=add(d),rep_bands=add(s),truth=add(data.frame(C=w,K1=y0[,1],KA=y0[,2],DELTA=y0[,3],root=rt)))
+    }
+    run_design<-function(id){
+      D<-design[match(id,design$id),,drop=FALSE];dd<-file.path(cp,sprintf('d%04d',id));if(!dir.exists(dd))dir.create(dd,recursive=TRUE)
+      if(!dir.exists(dd))stop('Cannot create design checkpoint')
+      final<-file.path(summaries,sprintf('d%04d.rds',id));if(file.exists(final))return(id)
+      starts<-seq.int(1L,B,by=block);paths<-file.path(dd,sprintf('b%04d.rds',starts))
+      for(j in seq_along(starts)){
+        lo<-starts[j];hi<-min(B,lo+block-1L);path<-paths[j]
+        if(file.exists(path)){z<-readRDS(path);stopifnot(identical(z$version,version),z$id==id,z$lo==lo,z$hi==hi,length(z$records)==hi-lo+1L);next}
+        zz<-lapply(lo:hi,function(b)one(D,b));atomic(list(version=version,id=id,lo=lo,hi=hi,records=zz),path)
+        cat(format(Sys.time()),'design',id,'saved',hi,'/',B,'\n',file=file.path(dd,'progress.log'),append=TRUE)
+      }
+      z<-summarize_design(D,paths);atomic(z,final)
+      # Detailed records remain in RDS; summary CSVs are always exported.
+      for(nm in if(export_detail)names(z)else setdiff(names(z),c('rep_diagnostics','rep_bands')))write.csv(z[[nm]],file.path(summaries,sprintf('d%04d_%s.csv',id,nm)),row.names=FALSE)
+      id
+    }
+    # Write truth grid before fitting; distinguish mathematical truth vs empirical performance.
+    write.csv(do.call(rbind,lapply(seq_len(nrow(td)),function(i){D<-td[i,];th<-truth_map[[truth_key(D)]];v<-eval_all(th)$y;data.frame(DGM=D$DGM,P=D$p,C=w,K1=v[,1],KA=v[,2],DELTA=v[,3],direct_loss_change=th[5]-w*sum(th[4:5]),p=th[1],a=th[2],b=th[3],u=th[4],v=th[5],agreement_root=getroot(th),loss_root=th[5]/sum(th[4:5]))})),file.path(out,'truth_grid.csv'),row.names=FALSE)
+    Sys.setenv(OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1',VECLIB_MAXIMUM_THREADS='1')
+    final_paths<-file.path(summaries,sprintf('d%04d.rds',design$id));todo<-design$id[!file.exists(final_paths)]
+    if(length(todo)){
+      cl<-parallel::makeCluster(cores,type='PSOCK');on.exit(parallel::stopCluster(cl),add=TRUE)
+      export<-c('version','grid','export_detail','mode_alias','B','block','seed0','eps','w','modes','targets','rad','design','cp','summaries','truth_map','alpha_map','truth_key','gh','gh_latent','hist_first','hist_second','hist_m','atomic','first','prob','prop','curve','beta','betaJ','getroot','feasible','make','features','fitpred','predict_all','score','eval_all','one','ratio','rootinfo','summarize_design','run_design')
+      env<-new.env(parent=emptyenv());for(nm in export){v<-get(nm,envir=environment());if(is.function(v))environment(v)<-.GlobalEnv;assign(nm,v,env)};parallel::clusterExport(cl,export,envir=env)
+      st<-proc.time()[3];fun<-function(id)get('run_design',envir=.GlobalEnv)(id);environment(fun)<-.GlobalEnv
+      for(i in seq.int(1,length(todo),by=cores)){ix<-todo[i:min(length(todo),i+cores-1L)];parallel::parLapplyLB(cl,as.list(ix),fun);done<-sum(file.exists(final_paths));msg<-sprintf('%d/%d designs complete (%.1f%%); elapsed %.1f s',done,nrow(design),100*done/nrow(design),proc.time()[3]-st);cat(msg,'\n');flush.console();cat(format(Sys.time()),msg,'\n',file=file.path(out,'progress.log'),append=TRUE)}
+    }
+    stopifnot(all(file.exists(final_paths)))
+    # Stream combined CSVs one design at a time, no huge RAM allocation.
+    names_out<-c(weight='weight_summary.csv',simultaneous='simultaneous_summary.csv',diagnostics='diagnostic_summary.csv',paired='paired_coverage.csv',rep_diagnostics='replicate_diagnostics.csv',rep_bands='replicate_bands.csv',truth='truth_by_design.csv')
+    if(!export_detail)names_out<-names_out[!names(names_out)%in%c('rep_diagnostics','rep_bands')]
+    temp<-setNames(file.path(out,paste0(names_out,'.partial')),names(names_out));for(f in temp)if(file.exists(f))unlink(f)
+    for(i in seq_along(final_paths)){z<-readRDS(final_paths[i]);stopifnot(nrow(z$weight)==length(w)*3*length(modes),all(z$weight$attempts==B));for(nm in names(names_out))write.table(z[[nm]],temp[nm],sep=',',row.names=FALSE,col.names=i==1L,append=i>1L,na='NA',qmethod='double')}
+    for(nm in names(names_out)){dest<-file.path(out,names_out[nm]);if(file.exists(dest))unlink(dest);stopifnot(file.rename(temp[nm],dest))}
+    write.csv(data.frame(designs=nrow(design),outer_per_design=B,outer_total=nrow(design)*B,weights=length(w),methods=length(modes),estimands=length(targets),weight_summary_rows=nrow(design)*length(w)*length(modes)*length(targets),completed=sum(file.exists(final_paths))),file.path(out,'coverage_audit.csv'),row.names=FALSE)
+    writeLines(c(version,stage,grid,paste('Completed designs:',nrow(design)),paste('Outer replicates per design:',B),format(Sys.time())),file.path(out,'COMPLETE.txt'));cat('COMPLETE:',out,'\n')
+}
+main()
+})

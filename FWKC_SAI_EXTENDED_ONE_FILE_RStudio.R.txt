@@ -1,0 +1,574 @@
+# FWKC-SAI EXTENDED - SINGLE SELF-CONTAINED RStudio SCRIPT
+# ================================================
+# Original FWKC-SAI computation and data-generating algorithm preserved.
+# This wrapper changes ONLY RUN SETTINGS and OUTPUT STORAGE.
+# The original numerical functions and six simulation designs remain unchanged.
+# R >= 4.3. Base R only. No input files or other source() calls are required.
+# Tested earlier in FAST by the study author; this EXTENDED build has not been
+# executed inside R in the present environment.
+# Execute once in RStudio: source(file.choose(), encoding = "UTF-8")
+# This code runs 6 designs x 1,000 replications, each with 999 multiplier draws
+# on 121 loss weights. It does not rerun historical FWKC v102 simulations.
+#
+# Optional custom persistent OUTPUT FOLDER (set BEFORE running this script):
+#   Sys.setenv(FWKC_EXTENDED_OUTDIR="D:/FWKC_Results")
+# The script will create a time-stamped run folder under that directory.
+# Do not use a temporary folder for results used in a manuscript.
+
+fwkc_user_dir <- Sys.getenv("USERPROFILE", unset = "")
+fwkc_persistent_root <- Sys.getenv("FWKC_EXTENDED_OUTDIR", unset = "")
+fwkc_roots <- unique(c(
+  if (nzchar(fwkc_persistent_root)) path.expand(fwkc_persistent_root) else character(0),
+  if (nzchar(fwkc_user_dir)) file.path(fwkc_user_dir, "Documents", "FWKC_SAI_Research_Results") else character(0),
+  if (nzchar(fwkc_user_dir)) file.path(fwkc_user_dir, "FWKC_SAI_Research_Results") else character(0),
+  file.path(path.expand("~"), "FWKC_SAI_Research_Results")
+))
+fwkc_root_writable <- function(x) {
+  if (!nzchar(x)) return(FALSE)
+  suppressWarnings(try(dir.create(x, recursive = TRUE, showWarnings = FALSE), silent = TRUE))
+  if (!dir.exists(x)) return(FALSE)
+  probe <- tempfile("write_test_", tmpdir = x)
+  ok <- tryCatch({writeLines("OK", probe); TRUE}, error = function(e) FALSE)
+  if (file.exists(probe)) unlink(probe)
+  isTRUE(ok)
+}
+fwkc_base_dir <- NULL
+for (candidate in fwkc_roots) {
+  if (fwkc_root_writable(candidate)) {
+    fwkc_base_dir <- normalizePath(candidate, winslash = "/", mustWork = TRUE)
+    break
+  }
+}
+if (is.null(fwkc_base_dir)) {
+  stop("No permanent writable folder found. Set FWKC_EXTENDED_OUTDIR to a writable folder, then source this file again.")
+}
+fwkc_run_stamp <- format(Sys.time(), "%Y%m%d_%H%M%S")
+fwkc_extended_dir <- file.path(fwkc_base_dir, paste0("EXTENDED_", fwkc_run_stamp))
+if (!dir.create(fwkc_extended_dir, recursive = TRUE, showWarnings = FALSE)) {
+  stop("Cannot create unique EXTENDED output directory: ", fwkc_extended_dir)
+}
+Sys.setenv(FWKC_QA_MODE = "EXTENDED", FWKC_QA_OUTDIR = fwkc_extended_dir)
+cat("FWKC-SAI EXTENDED MODE - new persistent output folder:\n", fwkc_extended_dir, "\n")
+
+# ===== ORIGINAL SOURCE BEGINS BELOW (scientific algorithms unchanged) =====
+
+# FWKC-SAI ALL-IN-ONE: FIXED REFERENCE TEST + 6 CLUSTER DESIGNS + TABLES + FIGURES.
+# A SINGLE SELF-CONTAINED BASE-R SCRIPT (R >= 4.3). No source(), extra packages, Excel or other files.
+# Run in RStudio: source(file.choose(), encoding="UTF-8"); select THIS file.
+# Defaults to FAST (12 replicates/design) for functional diagnostics; NOT publication evidence.
+# For publication-scale evaluation: Sys.setenv(FWKC_QA_MODE="EXTENDED"); source(file.choose(), encoding="UTF-8")
+# Output folder: ~/FWKC_SAI_ONEFILE_RESULTS (or FWKC_QA_OUTDIR if set and writable).
+# This is a focused research validation, NOT regeneration of historical FWKC v102 simulations.
+# Gaussian-max and 5D linearized ellipsoid intervals are asymptotic; 95% is not guaranteed.
+options(stringsAsFactors = FALSE)
+cat("\n===== FWKC-SAI: ONE-FILE RSTUDIO WORKFLOW =====\n")
+
+fwkc_writable <- function(directory) {
+  if (!length(directory) || is.na(directory) || !nzchar(directory)) return(FALSE)
+  suppressWarnings(try(dir.create(directory, showWarnings=FALSE, recursive=TRUE), silent=TRUE))
+  if (!dir.exists(directory)) return(FALSE)
+  probe <- tempfile(pattern="fwkc_write_", tmpdir=directory)
+  ok <- suppressWarnings(tryCatch(file.create(probe), error=function(e) FALSE))
+  if (isTRUE(ok)) unlink(probe)
+  isTRUE(ok)
+}
+fwkc_pick_output <- function() {
+  requested <- Sys.getenv("FWKC_QA_OUTDIR", unset="")
+  candidates <- unique(c(if(nzchar(requested)) requested else character(0),
+                         file.path(path.expand("~"), "FWKC_SAI_ONEFILE_RESULTS"),
+                         file.path(getwd(), "FWKC_SAI_ONEFILE_RESULTS"),
+                         file.path(tempdir(), "FWKC_SAI_ONEFILE_RESULTS")))
+  for (candidate in candidates) {
+    if (fwkc_writable(candidate)) return(normalizePath(candidate, winslash="/", mustWork=TRUE))
+  }
+  stop("No writable output directory found. Set FWKC_QA_OUTDIR to an existing writable folder.")
+}
+fwkc_outdir <- fwkc_pick_output()
+cat("Writable output folder:", fwkc_outdir, "\n")
+
+fwkc_mode <- toupper(Sys.getenv("FWKC_QA_MODE", unset="FAST"))
+if (fwkc_mode == "SMOKE") fwkc_mode <- "FAST"
+if (!fwkc_mode %in% c("FAST", "STANDARD", "EXTENDED"))
+  stop("FWKC_QA_MODE must be FAST, STANDARD or EXTENDED")
+fwkc_settings <- switch(fwkc_mode,
+  FAST = list(reps=12L, mult=99L, grid=31L),
+  STANDARD = list(reps=200L, mult=399L, grid=81L),
+  EXTENDED = list(reps=1000L, mult=999L, grid=121L))
+fwkc_seed <- 20261116L
+cat("Mode:", fwkc_mode, "| repetitions/design:", fwkc_settings$reps,
+    "| multiplier draws:", fwkc_settings$mult,
+    "| loss weights:", fwkc_settings$grid, "\n")
+
+# === STEP 1: Frozen 18-value Python comparison and independent algebraic checks ===
+fwkc_check_python_reference <- function() {
+  # FWKC-SAI cross-language numerical parity test - standalone, base R only.
+  # The expected numeric vector was calculated independently in Python (NumPy).
+  # Fixed synthetic observations and deterministic multiplier inputs; NO external files.
+  # This tests arithmetic parity, not empirical coverage or full simulation parity.
+  
+  fwkc_parity_curve <- function(theta, weights) {
+    p <- theta[1]; a <- theta[2]; b <- theta[3]
+    u <- theta[4]; v <- theta[5]
+    q0 <- a + b; q1 <- q0 + u + v
+    r0 <- a; r1 <- a + u
+    A0 <- weights*p + (1-weights)*q0 - p*q0
+    A1 <- weights*p + (1-weights)*q1 - p*q1
+    if (any(!is.finite(A0)) || any(!is.finite(A1)) ||
+        min(A0, A1) <= 1e-10) stop('Kappa denominator is not positive')
+    N0 <- r0-p*q0; N1 <- r1-p*q1
+    k0 <- N0/A0; k1 <- N1/A1
+    kp0 <- (-q0 - k0*(weights-q0))/A0
+    kp1 <- (-q1 - k1*(weights-q1))/A1
+    kq0 <- (-p - k0*(1-weights-p))/A0
+    kq1 <- (-p - k1*(1-weights-p))/A1
+    kr0 <- 1/A0; kr1 <- 1/A1
+    gradient <- cbind(kp1-kp0,
+                      kq1+kr1-kq0-kr0,
+                      kq1-kq0,
+                      kq1+kr1,
+                      kq1)
+    list(delta=k1-k0, gradient=gradient)
+  }
+  
+  fwkc_parity_beta <- function(theta) {
+    p <- theta[1]; a <- theta[2]; b <- theta[3]
+    u <- theta[4]; v <- theta[5]
+    q0 <- a+b; q1 <- q0+u+v
+    N0 <- a-p*q0; N1 <- a+u-p*q1
+    c((1-p)*(N1*q0-N0*q1), N1*(p-q0)-N0*(p-q1))
+  }
+  
+  idx <- seq_len(120L)
+  site <- (idx-1L) %/% 20L + 1L
+  D <- as.numeric(((idx*7L + 3L) %% 19L) < 6L)
+  T1 <- as.numeric(((idx*11L + 2L) %% 17L) < ifelse(D == 1, 9, 2))
+  T2 <- as.numeric(((idx*13L + 5L) %% 23L) < ifelse(D == 1, 13, 4))
+  S <- cbind(D, D*T1, (1-D)*T1,
+             D*(1-T1)*T2, (1-D)*(1-T1)*T2)
+  theta <- colMeans(S)
+  weights <- c(0, 0.25, 0.50, 0.75, 1)
+  curve <- fwkc_parity_curve(theta, weights)
+  Q <- rowsum(sweep(S, 2L, theta, '-'), group=site, reorder=TRUE)
+  G <- nrow(Q); n <- nrow(S)
+  V <- (G/(G-1))*crossprod(Q)/(n*n)
+  gradient <- curve$gradient
+  se <- sqrt(pmax(rowSums((gradient %*% V)*gradient), 0))
+  if (any(se <= 0)) stop('Fixture unexpectedly has a zero standard error')
+  
+  # Deterministic values chosen to test the matrix and quantile calculations.
+  # These are NOT treated as random Gaussian draws for inference.
+  B <- 200L
+  bi <- matrix(rep(seq_len(B), G), nrow=B, ncol=G)
+  gi <- matrix(rep(seq_len(G), each=B), nrow=B, ncol=G)
+  E <- sin(0.31*bi*gi) + 0.23*cos(0.17*(bi+2)*(gi+1))
+  Z <- E %*% (sqrt(G/(G-1))*Q/n)
+  zscore <- sweep(Z %*% t(gradient), 2L, se, '/')
+  critical <- as.numeric(quantile(apply(abs(zscore), 1L, max), 0.95, type=7))
+  actual <- c(theta, fwkc_parity_beta(theta), curve$delta, se, critical)
+  
+  # Frozen independent Python/NumPy reference, order: theta(5), beta(2),
+  # delta(5), cluster SE(5), deterministic critical value(1).
+  expected <- c(
+    0.3166666666666667, 0.15, 0.09166666666666666,
+    0.1, 0.1166666666666667,
+   -0.005694444444444455, 0.01827314814814815,
+   -0.1101001605627343, -0.02204682779456207,
+    0.07008764883904073, 0.1748418987309794, 0.3053788316946212,
+    0.07751429509546424, 0.08537440914860944, 0.08962900352086262,
+    0.08752752481247696, 0.08182493383366743,
+    1.780871925608887
+  )
+  err <- max(abs(actual-expected))
+  if (length(actual) != length(expected) || !all(is.finite(actual)) ||
+      !is.finite(err) || err > 1e-8) {
+    stop(sprintf('PARITY FAILED: largest R/Python deviation = %.12g', err))
+  }
+  
+  # Independent finite-difference derivative and crossover identity tests.
+  eps <- 1e-7
+  for (j in seq_len(5L)) {
+    h <- rep(0, 5); h[j] <- eps
+    fd <- (fwkc_parity_curve(theta+h, weights)$delta -
+           fwkc_parity_curve(theta-h, weights)$delta)/(2*eps)
+    stopifnot(max(abs(fd-gradient[, j])) < 1e-5)
+  }
+  p <- theta[1]; q0 <- theta[2]+theta[3]
+  q1 <- q0+theta[4]+theta[5]
+  A0 <- weights*p+(1-weights)*q0-p*q0
+  A1 <- weights*p+(1-weights)*q1-p*q1
+  beta <- fwkc_parity_beta(theta)
+  stopifnot(max(abs(curve$delta - (beta[1] + weights*beta[2])/(A0*A1))) < 1e-10)
+  
+  cat(sprintf('PARITY PASSED: 18 independent Python reference quantities. Max error: %.3g\n', err))
+  cat('PASS: analytic gradients versus finite differences; affine crossover identity.\n')
+  cat('Scope: fixed synthetic data and deterministic multiplier inputs only.\n')
+  invisible(TRUE)
+}
+
+# === Shared FWKC-SAI mathematical functions and clustered experiment ===
+qa_clamp <- function(x, a=.005, b=.995) pmax(a, pmin(b, x))
+qa_theta_ok <- function(t, tol=1e-8) {
+  p <- t[1]; a <- t[2]; b <- t[3]; u <- t[4]; v <- t[5]
+  all(is.finite(t)) && p>0 && p<1 && min(a,b,u,v) >= -tol &&
+    a+u <= p+tol && b+v <= 1-p+tol
+}
+qa_curve <- function(theta, c) {
+  p <- theta[1]; a <- theta[2]; b <- theta[3]; u <- theta[4]; v <- theta[5]
+  q0 <- a+b; q1 <- q0+u+v; r0 <- a; r1 <- a+u
+  A0 <- c*p+(1-c)*q0-p*q0
+  A1 <- c*p+(1-c)*q1-p*q1
+  if(any(!is.finite(base::c(A0,A1))) || min(A0,A1)<=1e-9)
+    stop('Kappa denominators non-positive')
+  N0 <- r0-p*q0; N1 <- r1-p*q1
+  k0 <- N0/A0; k1 <- N1/A1
+  kp0 <- (-q0-k0*(c-q0))/A0
+  kp1 <- (-q1-k1*(c-q1))/A1
+  kq0 <- (-p-k0*(1-c-p))/A0
+  kq1 <- (-p-k1*(1-c-p))/A1
+  kr0 <- 1/A0; kr1 <- 1/A1
+  G <- cbind(kp1-kp0, kq1+kr1-kq0-kr0, kq1-kq0, kq1+kr1, kq1)
+  list(delta=k1-k0, G=G)
+}
+qa_beta <- function(theta) {
+  p <- theta[1]; a <- theta[2]; b <- theta[3]; u <- theta[4]; v <- theta[5]
+  q0 <- a+b; q1 <- q0+u+v
+  N0 <- a-p*q0; N1 <- a+u-p*q1
+  c((1-p)*(N1*q0-N0*q1), N1*(p-q0)-N0*(p-q1))
+}
+qa_beta_jac <- function(t, h=1e-6) {
+  J <- matrix(0, 2, 5)
+  for(j in 1:5) { e <- rep(0,5); e[j] <- h
+    J[,j] <- (qa_beta(t+e)-qa_beta(t-e))/(2*h) }
+  J
+}
+qa_t1prob <- function(d, x, h) qa_clamp(ifelse(d==1, .58+.12*x+.045*h, .022+.014*x+.010*h))
+qa_t2prob <- function(d, x, h) qa_clamp(ifelse(d==1, .61+.13*x+.055*h, .065+.025*x+.010*h))
+qa_pi <- function(d,x,h,base) qa_clamp(base+.025*d+.03*x+.025*h, .025, .95)
+qa_truth <- function(prevalence) {
+  t <- numeric(5)
+  for(h in 0:1) for(d in 0:1) for(x in 0:1) {
+    ph <- prevalence*(1+.30*(2*h-1))
+    px <- .42+.16*h
+    w <- .5*(if(d==1) ph else 1-ph)*(if(x==1) px else 1-px)
+    t1 <- qa_t1prob(d,x,h); t2 <- qa_t2prob(d,x,h)
+    t <- t+w*c(d,d*t1,(1-d)*t1,d*(1-t1)*t2,(1-d)*(1-t1)*t2)
+  }
+  t
+}
+qa_sample <- function(G, n_per_site, prevalence, retest) {
+  H <- rep(rbinom(G,1,.5),each=n_per_site)
+  site <- rep(seq_len(G),each=n_per_site)
+  n <- length(site)
+  D <- rbinom(n,1,prevalence*(1+.30*(2*H-1)))
+  X <- rbinom(n,1,.42+.16*H)
+  T1 <- rbinom(n,1,qa_t1prob(D,X,H))
+  T2 <- rbinom(n,1,qa_t2prob(D,X,H))
+  pi <- qa_pi(D,X,H,retest)
+  R <- as.integer(T1==0)*rbinom(n,1,pi)
+  T2obs <- rep(NA_real_,n); T2obs[R==1] <- T2[R==1]
+  data.frame(site=site,H=H,D=D,X=X,T1=T1,T2obs=T2obs,R=R,pi=pi)
+}
+qa_scores <- function(d, estimate_pi=FALSE, fold_seed=1) {
+  site_ids <- unique(d$site); G <- length(site_ids)
+  set.seed(fold_seed)
+  folds <- setNames(sample(rep(1:2,length.out=G)),site_ids)
+  site_fold <- unname(folds[as.character(d$site)])
+  neg <- d$T1==0; n <- nrow(d)
+  mh <- numeric(n); eh <- if(estimate_pi) rep(NA_real_,n) else d$pi
+  empty_cells <- 0L
+  for(k in 1:2) for(h in 0:1) for(disease in 0:1) for(x in 0:1) {
+    te <- which(site_fold==k & neg & d$H==h & d$D==disease & d$X==x)
+    if(!length(te)) next
+    tr <- which(site_fold!=k & neg & d$H==h & d$D==disease & d$X==x)
+    rt <- tr[d$R[tr]==1]
+    if(!length(rt)) empty_cells <- empty_cells+1L
+    mh[te] <- (sum(d$T2obs[rt],na.rm=TRUE)+1)/(length(rt)+2)
+    if(estimate_pi) eh[te] <- qa_clamp((sum(d$R[tr])+1)/(length(tr)+2),.025,.95)
+  }
+  if(any(!is.finite(eh[neg]))) stop('Estimated selection probability undefined')
+  pseudo <- mh
+  idx <- which(neg & d$R==1)
+  pseudo[idx] <- mh[idx]+(d$T2obs[idx]-mh[idx])/eh[idx]
+  if(any(!is.finite(pseudo))) stop('Non-finite AIPW pseudo-outcome')
+  S <- cbind(d$D,d$D*d$T1,(1-d$D)*d$T1,
+             d$D*(1-d$T1)*pseudo,(1-d$D)*(1-d$T1)*pseudo)
+  colnames(S) <- c('p','a','b','u','v')
+  list(S=S, empty_cells=empty_cells)
+}
+qa_cluster_cov <- function(S, site) {
+  n <- nrow(S); th <- colMeans(S); G <- length(unique(site))
+  # Independent-cluster sandwich; each site's influence contribution is summed first.
+  centered <- sweep(S,2,th,'-')
+  Q <- rowsum(centered, group=site, reorder=TRUE)
+  V <- (G/(G-1))*crossprod(Q)/(n*n)
+  list(theta=th, V=V, Q=Q, G=G)
+}
+qa_band <- function(S, site, weights, normal_draws) {
+  cl <- qa_cluster_cov(S,site); th <- cl$theta
+  cobj <- qa_curve(th,weights)
+  gd <- cobj$G; delta <- cobj$delta; V <- cl$V
+  se <- sqrt(pmax(rowSums((gd%*%V)*gd),0))
+  if(any(se<=1e-12)) stop('Degenerate standard errors')
+  # Cluster Gaussian multiplier, matching the cluster sandwich covariance exactly.
+  B <- nrow(normal_draws)
+  E <- normal_draws[,seq_len(cl$G),drop=FALSE]
+  Q <- sqrt(cl$G/(cl$G-1))*cl$Q/nrow(S)
+  Z <- E%*%Q
+  zcurves <- sweep(Z%*%t(gd),2,se,'/')
+  qmax <- as.numeric(quantile(apply(abs(zcurves),1,max),.95,type=7))
+  qell <- sqrt(qchisq(.95,df=5))
+  qz <- qnorm(.975)
+  beta <- qa_beta(th); J <- qa_beta_jac(th); Vb <- J%*%V%*%t(J)
+  list(theta=th,delta=delta,se=se,qmax=qmax,qell=qell,
+       lo=delta-qmax*se,hi=delta+qmax*se,
+       ello=delta-qell*se,ellhi=delta+qell*se,
+       pwlo=delta-qz*se,pwhi=delta+qz*se,
+       beta=beta,Vbeta=Vb, valid_theta=qa_theta_ok(th))
+}
+qa_run_design <- function(spec, reps=30, mult=199, grid=41, seed=20261116) {
+  weights <- seq(0,1,length.out=grid)
+  truth_theta <- qa_truth(spec$p)
+  true_curve <- qa_curve(truth_theta,weights)$delta
+  true_beta <- qa_beta(truth_theta)
+  true_root <- if(abs(true_beta[2])>1e-12) -true_beta[1]/true_beta[2] else NA_real_
+  set.seed(seed)
+  output <- vector('list',reps)
+  for(rep in seq_len(reps)) {
+    row <- list(design=spec$name, replicate=rep,G=spec$G,n=spec$G*spec$m,
+                p=spec$p,retest_base=spec$retest,estimated_pi=spec$est,
+                valid=0,band_covered=0,ellipsoid_covered=0,pointwise_all_covered=0,
+                theta_feasible=0,mean_halfwidth=NA_real_,ellipsoid_halfwidth=NA_real_,
+                root_covered=NA_real_,empty_nuisance_cells=NA_integer_,error_message='')
+    tryCatch({
+      data <- qa_sample(spec$G,spec$m,spec$p,spec$retest)
+      fold_seed <- seed+100000L+rep
+      sc <- qa_scores(data,estimate_pi=spec$est,fold_seed=fold_seed)
+      # One multiplier per independent site, reused across the entire selected weight grid.
+      normals <- matrix(rnorm(mult*spec$G),nrow=mult,ncol=spec$G)
+      z <- qa_band(sc$S,data$site,weights,normals)
+      row$valid <- 1
+      row$band_covered <- as.integer(all(z$lo<=true_curve & true_curve<=z$hi))
+      row$ellipsoid_covered <- as.integer(all(z$ello<=true_curve & true_curve<=z$ellhi))
+      row$pointwise_all_covered <- as.integer(all(z$pwlo<=true_curve & true_curve<=z$pwhi))
+      row$theta_feasible <- as.integer(z$valid_theta)
+      row$mean_halfwidth <- mean(z$hi-z$lo)/2
+      row$ellipsoid_halfwidth <- mean(z$ellhi-z$ello)/2
+      row$empty_nuisance_cells <- sc$empty_cells
+      if(is.finite(true_root) && true_root>=0 && true_root<=1) {
+        x <- c(1,true_root)
+        se_beta <- sqrt(max(0,drop(t(x)%*%z$Vbeta%*%x)))
+        row$root_covered <- as.integer(abs(sum(x*z$beta)) <= sqrt(qchisq(.95,2))*se_beta)
+      }
+    }, error=function(e) {
+      row$error_message <<- conditionMessage(e)
+      if(rep<=3L) message(spec$name,' replicate ',rep,' failure: ',conditionMessage(e))
+    })
+    output[[rep]] <- as.data.frame(row)
+  }
+  do.call(rbind,output)
+}
+qa_summary <- function(df) {
+  out <- lapply(split(df,df$design),function(x){
+    n <- nrow(x); cv <- mean(x$band_covered)
+    data.frame(design=x$design[1],reps=n,valid=sum(x$valid),failure_pct=100*(1-mean(x$valid)),
+      gaussian_max_pct=100*cv,ellipsoid_pct=100*mean(x$ellipsoid_covered),
+      independent_wald_all_pct=100*mean(x$pointwise_all_covered),
+      mc_se_pp=100*sqrt(cv*(1-cv)/n),
+      mean_halfwidth=if(all(is.na(x$mean_halfwidth))) NA_real_ else mean(x$mean_halfwidth,na.rm=TRUE),
+      ellipsoid_mean_halfwidth=mean(x$ellipsoid_halfwidth,na.rm=TRUE),
+      theta_feasible_pct=100*mean(x$theta_feasible),
+      root_coverage_pct=if(all(is.na(x$root_covered))) NA_real_ else 100*mean(x$root_covered,na.rm=TRUE),
+                    failed_replicates=sum(x$valid==0))
+  })
+  do.call(rbind,out)
+}
+
+# === Integrated execution ===
+
+fwkc_time_start <- Sys.time()
+cat("\nSTEP 1/4 - Independent fixed Python-reference parity and mathematical identities\n")
+fwkc_check_python_reference()
+qa_test_identities <- function() {
+  th <- c(.25,.13,.026,.05,.03); cs <- seq(0,1,length.out=17)
+  obj <- qa_curve(th,cs); eps <- 1e-7
+  for(j in 1:5) {
+    v <- rep(0,5); v[j] <- eps
+    numerical <- (qa_curve(th+v,cs)$delta-qa_curve(th-v,cs)$delta)/(2*eps)
+    if(max(abs(numerical-obj$G[,j])) >= 1e-5) stop("Gradient QA failed for component ",j)
+  }
+  beta <- qa_beta(th)
+  p <- th[1]; q0 <- th[2]+th[3]; q1 <- q0+th[4]+th[5]
+  A0 <- cs*p+(1-cs)*q0-p*q0; A1 <- cs*p+(1-cs)*q1-p*q1
+  stopifnot(max(abs(obj$delta-(beta[1]+cs*beta[2])/(A0*A1)))<1e-9)
+  stopifnot(qa_theta_ok(qa_truth(.03)), qa_theta_ok(qa_truth(.25)))
+  invisible(TRUE)
+}
+qa_test_identities()
+cat("PASS: gradients, affine-in-c crossover, valid true OR masses.\n")
+
+cat("\nSTEP 2/4 - Six independent-cluster simulation designs\n")
+fwkc_designs <- list(
+  list(name="G30_common_moderate_known", G=30,m=50,p=.25,retest=.40,est=FALSE),
+  list(name="G30_rare_moderate_known", G=30,m=50,p=.03,retest=.40,est=FALSE),
+  list(name="G30_rare_sparse_known", G=30,m=50,p=.03,retest=.10,est=FALSE),
+  list(name="G10_common_moderate_known", G=10,m=120,p=.25,retest=.40,est=FALSE),
+  list(name="G10_rare_sparse_known", G=10,m=120,p=.03,retest=.10,est=FALSE),
+  list(name="G30_common_moderate_estimated",G=30,m=50,p=.25,retest=.40,est=TRUE)
+)
+fwkc_records <- lapply(seq_along(fwkc_designs), function(i) {
+  d <- fwkc_designs[[i]]
+  cat(sprintf("  Design %d/6: %s ...\n", i, d$name))
+  qa_run_design(d, fwkc_settings$reps, fwkc_settings$mult,
+                fwkc_settings$grid, fwkc_seed+i*100003L)
+})
+fwkc_replications <- do.call(rbind, fwkc_records)
+fwkc_summary <- qa_summary(fwkc_replications)
+
+cat("\nSTEP 3/4 - Save CSV tables, run manifest and failure diagnostics\n")
+fwkc_rep_path <- file.path(fwkc_outdir, "cluster_replications.csv")
+fwkc_summary_path <- file.path(fwkc_outdir, "cluster_summary.csv")
+write.csv(fwkc_replications, fwkc_rep_path, row.names=FALSE, na="")
+write.csv(fwkc_summary, fwkc_summary_path, row.names=FALSE, na="")
+fwkc_failed <- fwkc_replications[fwkc_replications$valid==0,
+                                c("design","replicate","error_message"),drop=FALSE]
+write.csv(fwkc_failed, file.path(fwkc_outdir,"failed_replications.csv"),row.names=FALSE)
+print(fwkc_summary, row.names=FALSE, digits=4)
+
+cat("\nSTEP 4/4 - Create coverage and confidence-band width figures\n")
+fwkc_figdir <- file.path(fwkc_outdir,"figures")
+if (!fwkc_writable(fwkc_figdir)) stop("Cannot create writable figures folder.")
+
+fwkc_plot_file <- function(stem, draw_fn) {
+  png_file <- file.path(fwkc_figdir, paste0(stem,"_300dpi.png"))
+  # Use base graphics; portable on Windows with RStudio's default graphics backend.
+  grDevices::png(png_file,width=3300,height=2200,res=300)
+  tryCatch(draw_fn(), finally=grDevices::dev.off())
+  if (!file.exists(png_file) || file.info(png_file)$size < 1000)
+    stop("Figure was not written correctly: ",png_file)
+  png_file
+}
+
+fwkc_plot_coverage <- function() {
+  d <- fwkc_summary
+  z <- t(as.matrix(d[,c("independent_wald_all_pct","gaussian_max_pct","ellipsoid_pct")]))
+  rownames(z) <- c("Pointwise Wald used jointly","Cluster Gaussian-max","5D ellipsoid")
+  op <- par(no.readonly=TRUE); on.exit(par(op))
+  par(mar=c(5,19,4,2))
+  barplot(z, horiz=TRUE, beside=TRUE, las=1,
+          names.arg=gsub("_"," ",d$design,fixed=TRUE),
+          col=c("grey80","grey55","grey20"), cex.names=.75,
+          xlim=c(0,105), xlab="Empirical simultaneous coverage (%)",
+          main=paste("FWKC-SAI cluster QA -",fwkc_mode))
+  abline(v=95,lty=2,lwd=2)
+  legend("bottomright",legend=rownames(z),fill=c("grey80","grey55","grey20"),
+         bty="n",cex=.85)
+}
+fwkc_plot_width <- function() {
+  d <- fwkc_summary
+  z <- t(as.matrix(d[,c("mean_halfwidth","ellipsoid_mean_halfwidth")]))
+  z[!is.finite(z)] <- NA_real_
+  xmax <- suppressWarnings(max(z,na.rm=TRUE));if(!is.finite(xmax)||xmax<=0)xmax <- 1
+  op <- par(no.readonly=TRUE); on.exit(par(op))
+  par(mar=c(5,19,4,2))
+  barplot(z,horiz=TRUE,beside=TRUE,las=1,
+          names.arg=gsub("_"," ",d$design,fixed=TRUE),
+          col=c("grey55","grey20"),cex.names=.75,
+          xlim=c(0,1.15*xmax),xlab="Average confidence-band half-width",
+          main=paste("FWKC-SAI bandwidth -",fwkc_mode))
+  legend("bottomright",legend=c("Gaussian-max","5D ellipsoid"),
+         fill=c("grey55","grey20"),bty="n",cex=.85)
+}
+fwkc_figure_paths <- c(fwkc_plot_file("cluster_coverage", fwkc_plot_coverage),
+                       fwkc_plot_file("cluster_halfwidth", fwkc_plot_width))
+
+fwkc_manifest <- c(
+  "FWKC-SAI single-file clustered simulation QA - VERSION 2026-11-16",
+  paste("Mode:",fwkc_mode),
+  paste("R:",R.version.string),
+  paste("Run date:",format(Sys.time(),"%Y-%m-%d %H:%M:%S %Z")),
+  paste("Duration seconds:",round(as.numeric(difftime(Sys.time(),fwkc_time_start,units="secs")),2)),
+  paste("Repetitions per design:",fwkc_settings$reps),
+  paste("Gaussian multiplier draws:",fwkc_settings$mult),
+  paste("Loss-weight grid size:",fwkc_settings$grid),
+  paste("Seed basis:",fwkc_seed),
+  paste("Output folder:",fwkc_outdir),
+  "PASS: 18-value frozen Python NumPy numerical reference on deterministic synthetic data",
+  "PASS: numerical gradients, affine numerator, population OR feasibility",
+  "Coverage = unconditional across attempts, counting fit failures as noncoverage.",
+  "Cluster folds are disjoint by site, and covariance uses independent site sums.",
+  "NO CLAIM: not a new finite-sample 95% coverage guarantee or continuous-weight certification.",
+  "NOT a regeneration of original FWKC v102 full Monte Carlo study.",
+  "FAST mode is only a functionality smoke test; EXTENDED runs are required for research conclusions.",
+  "R dependency: base R only.",
+  paste("Files:",paste(basename(c(fwkc_rep_path,fwkc_summary_path,fwkc_figure_paths)),collapse=", ")),
+  "-- sessionInfo() --",
+  capture.output(sessionInfo())
+)
+writeLines(fwkc_manifest,file.path(fwkc_outdir,"run_manifest.txt"),useBytes=TRUE)
+cat("\nALL FOUR STEPS FINISHED.\n")
+cat("Result folder:",fwkc_outdir,"\n")
+cat("Summary CSV:",fwkc_summary_path,"\n")
+cat("Figures:\n",paste(fwkc_figure_paths,collapse="\n"),"\n")
+if (fwkc_mode == "FAST") cat("WARNING: FAST is only a software smoke test; do not cite its estimates in the manuscript.\n")
+
+
+# ===== ADDITIONAL POST-RUN QUALITY REPORT (NO RECOMPUTATION OF ESTIMATORS) =====
+# All quantities below summarize the six designs already computed above.
+# A binomial interval is uncertainty about the Monte Carlo ESTIMATE of coverage,
+# not a confidence band for the real-world kappa parameter.
+fwkc_coverage_qa <- do.call(rbind, lapply(split(fwkc_replications,
+                                                fwkc_replications$design), function(x) {
+  n <- nrow(x)
+  k_g <- sum(x$band_covered == 1L)
+  k_e <- sum(x$ellipsoid_covered == 1L)
+  ci_g <- stats::binom.test(k_g, n, conf.level = .95)$conf.int
+  ci_e <- stats::binom.test(k_e, n, conf.level = .95)$conf.int
+  widths <- mean(x$mean_halfwidth, na.rm = TRUE)
+  widths_e <- mean(x$ellipsoid_halfwidth, na.rm = TRUE)
+  data.frame(
+    design = x$design[1],
+    replications = n,
+    valid = sum(x$valid == 1L),
+    failures = sum(x$valid == 0L),
+    gaussian_covered = k_g,
+    gaussian_pct = 100*k_g/n,
+    gaussian_exact95lo_pct = 100*ci_g[1],
+    gaussian_exact95hi_pct = 100*ci_g[2],
+    ellipsoid_covered = k_e,
+    ellipsoid_pct = 100*k_e/n,
+    ellipsoid_exact95lo_pct = 100*ci_e[1],
+    ellipsoid_exact95hi_pct = 100*ci_e[2],
+    feasible_theta_pct = 100*mean(x$theta_feasible),
+    gaussian_halfwidth = widths,
+    ellipsoid_halfwidth = widths_e,
+    width_ratio_ellipsoid_over_gaussian = if(is.finite(widths) && widths>0) widths_e/widths else NA_real_,
+    gaussian_below_95pct = (k_g/n < .95),
+    ellipsoid_below_95pct = (k_e/n < .95)
+  )
+}))
+fwkc_qa_file <- file.path(fwkc_outdir, "coverage_accuracy_diagnostic.csv")
+write.csv(fwkc_coverage_qa, fwkc_qa_file, row.names = FALSE, na = "")
+fwkc_root_check <- c(
+  "FWKC-SAI EXTENDED: STATISTICAL REVIEW GATE (descriptive, not a publication certificate)",
+  paste("EXTENDED analysis: ", nrow(fwkc_replications), "replicates in", nrow(fwkc_coverage_qa), "scenarios"),
+  "Each design: 1,000 replications, 999 Gaussian draws, 121 loss weights.",
+  "Independent frozen-reference arithmetic check and gradient tests ran earlier in this same file.",
+  paste("Any failed estimation attempt:", any(fwkc_coverage_qa$failures > 0)),
+  paste("Any Gaussian-max estimated coverage <95%:", any(fwkc_coverage_qa$gaussian_below_95pct)),
+  paste("Any linearized 5D ellipsoid estimated coverage <95%:", any(fwkc_coverage_qa$ellipsoid_below_95pct)),
+  paste("Any estimated joint OR masses infeasible:", any(fwkc_coverage_qa$feasible_theta_pct < 100)),
+  "The coverage table includes exact binomial 95% confidence intervals for simulation estimates.",
+  "Estimate feasibility is a diagnostic; a constrained joint-OR estimator is NOT implemented in this version.",
+  "Gaussian-max and ellipsoidal bands are linearized and only tested on the 121-weight grid.",
+  "The 5D ellipsoid is NOT a finite-sample 95% OR-constrained region guarantee.",
+  "No proof of a calibrated 95% continuous-weight confidence band is claimed.",
+  "RESEARCH DECISION: compare coverage intervals, band widths, failure rates and feasibility",
+  "before making any recommendation for publication. Results alone cannot certify acceptance.",
+  "OUTPUT: cluster_summary.csv, cluster_replications.csv, failed_replications.csv,",
+  "coverage_accuracy_diagnostic.csv, run_manifest.txt, figures/*.png"
+)
+writeLines(fwkc_root_check, file.path(fwkc_outdir, "STATISTICAL_REVIEW_GATE.txt"), useBytes = TRUE)
+cat("\nEXTENDED statistical review file:",
+    file.path(fwkc_outdir,"STATISTICAL_REVIEW_GATE.txt"), "\n")
+cat("EXTENDED coverage accuracy file:", fwkc_qa_file, "\n")
+cat("EXTENDED run completed; results are stored persistently in:\n", fwkc_outdir, "\n")
